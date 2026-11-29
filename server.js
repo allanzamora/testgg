@@ -10,7 +10,7 @@ const server = http.createServer(function (req, res) {
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
 });
 
-
+/* ---------- minimal RFC 6455 WebSocket ---------- */
 function frame(str) {
   const p = Buffer.from(str), n = p.length; let h;
   if (n < 126) h = Buffer.from([0x81, n]); else if (n < 65536) h = Buffer.from([0x81, 126, n >> 8, n & 255]);
@@ -289,7 +289,7 @@ function onMessage(c, txt) {
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
   if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   // join a map room (or switch rooms when the player travels)
     const room = roomOf(m), was = c.joined ? c.room : null;
-    if (was === room) { if (c.joined) send(c, { t: 'w', v: 7, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   // same map reloaded: resend who is here
+    if (was === room) { if (c.joined) send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   // same map reloaded: resend who is here
     if (inRoom(room).filter(function (x) { return x !== c; }).length >= MAX_PLAYERS) { send(c, { t: 'full' }); if (!c.joined) c.sock.end(); return; }
     if (was !== null) broadcast({ t: 'l', id: c.id }, c, was);
     c.room = room;
@@ -297,7 +297,7 @@ function onMessage(c, txt) {
     if (m.uid) c.uid = String(m.uid).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64);
     c.look = small(m.look); c.eq = small(m.eq); c.cw = small(m.cw); c.mh = num(m.mh, 1, 1e9, 100); c.hp = c.mh;
     const a = Math.random() * Math.PI * 2, r = isArena(room) ? 14 + Math.random() * 38 : 4 + Math.random() * 10; c.x = Math.cos(a) * r; c.z = Math.sin(a) * r; c.joined = true;
-    send(c, { t: 'w', v: 7, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) });
+    send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) });
     broadcast({ t: 'j', p: pub(c) }, c, room);
     try { socialJoined(c, was === null); } catch (e) {} return;
   }
@@ -317,6 +317,12 @@ function onMessage(c, txt) {
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.dur || (c.dur = []), 6)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     send(o, { t: m.t, from: c.id, fn: c.name, cx: +m.cx || 0, cz: +m.cz || 0, r: m.r === 'lost' ? 'lost' : 'draw' }); return;
+  }
+  if (m.t === 'tq' || m.t === 'ta' || m.t === 'tn' || m.t === 'to' || m.t === 'tl' || m.t === 'tc' || m.t === 'tx' || m.t === 'vq' || m.t === 'vr') {   // TRADE + VIEW (v8): relayed to the other player in the same room (the clients do the item swap after both confirm)
+    if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.trr || (c.trr = []), 14)) return;
+    const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
+    let p = {}; try { const j = JSON.stringify(m.p || {}); if (j.length < 8000) p = m.p || {}; } catch (e) {}
+    send(o, { t: m.t, from: c.id, fn: c.name, p: p }); return;
   }
   if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); broadcast({ t: 'mk', s: id, rt: rt }, c, c.room); return; }
   try { if (social(c, m)) return; } catch (e) { console.log('social error', e); }
