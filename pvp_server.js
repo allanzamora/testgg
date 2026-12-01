@@ -10,7 +10,7 @@ const server = http.createServer(function (req, res) {
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
 });
 
-/* ---------- minimal RFC 6455 WebSocket ---------- */
+
 function frame(str) {
   const p = Buffer.from(str), n = p.length; let h;
   if (n < 126) h = Buffer.from([0x81, n]); else if (n < 65536) h = Buffer.from([0x81, 126, n >> 8, n & 255]);
@@ -57,8 +57,8 @@ function drop(c) { if (!c.open) return; c.open = false; clients.delete(c.id); tr
 function num(v, lo, hi, d) { v = +v; return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 function rate(arr, perSec) { const now = Date.now(); while (arr.length && now - arr[0] > 1000) arr.shift(); if (arr.length >= perSec) return false; arr.push(now); return true; }
 function pub(c) { return { id: c.id, name: c.name, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw, x: c.x, z: c.z, ry: c.ry, hp: c.hp, mh: c.mh, k: c.kills, d: c.deaths }; }
-const roomDead = new Map();   // room -> Map(mobId -> respawn-at ms): shared mob kills so everyone in a map sees the same mobs
-const roomLoot = new Map();   // room -> Map(lid -> {lid,it,x,z,at}) items dropped by dead players (first come, first served)
+const roomDead = new Map();
+const roomLoot = new Map();
 let lootSeq = 0; const LOOT_MS = 180000;
 function lootList(room) { const m = roomLoot.get(room), now = Date.now(), out = []; if (m) m.forEach(function (l, k) { if (now - l.at > LOOT_MS) m.delete(k); else out.push({ lid: l.lid, it: l.it, x: l.x, z: l.z }); }); return out; }
 function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)) }; }
@@ -76,9 +76,8 @@ const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || _
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
-/* ---- persistence: Firebase Realtime Database (REST) + local file fallback ----
-   env FIREBASE_DB_URL (default = the game's database), FIREBASE_SECRET (database secret, needed if your rules are not public for /moviex_guilds) */
-const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2', FB_PATH = '/moviex_guilds.json';
+
+const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2'), FB_SECRET = process.env.FIREBASE_SECRET || '', FB_PATH = '/moviex_guilds.json';
 let fbLoaded = false, saveTimer = null, fbDirty = false;
 function fbReq(method, body, cb, pth) {
   let u; try { u = new URL(FB_URL + (pth || FB_PATH) + (FB_SECRET ? '?auth=' + encodeURIComponent(FB_SECRET) : '')); } catch (e) { return cb(e); }
@@ -141,6 +140,62 @@ function socialJoined(c, first) {
   else send(c, { t: 'gok', g: null });
 }
 function socialDrop(c) { if (c.party) partyLeave(c, 'offline'); }
+
+
+const GW_ROOM = 'guildwar', GW_START_UTC_H = 12, GW_LEN = 30 * 60000, GW_CAP_MS = 10000, GW_CAP_R = 8, GW_OFFSET = +process.env.GW_OFFSET_MS || 0, WEEK = 7 * 86400000;
+const gw = { on: false, endAt: 0, wk: 0, owner: 0, ownerName: '', cap: null, sent: {}, lastSt: '' };
+function gwNow() { return Date.now() + GW_OFFSET; }
+function gwLastStart(now) { const d = new Date(now); let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 1) % 7), GW_START_UTC_H, 0, 0); if (t > now) t -= WEEK; return t; }
+function gwGuildOf(c) { const gid = c.uid && userGuild.get(c.uid); return gid ? guilds.get(gid) : null; }
+function gwNotify(k, left) { clients.forEach(function (c) { if (c.open && c.joined && gwGuildOf(c)) send(c, { t: 'gwn', k: k, left: left }); }); }
+function gwInfoFor(c) { return { t: 'gwi', on: gw.on, left: gw.on ? Math.max(0, gw.endAt - gwNow()) : 0 }; }
+function gwState() {
+  const cp = gw.cap, cc = cp && clients.get(cp.id), g = cp && guilds.get(cp.gid);
+  return { t: 'gws', left: gw.on ? Math.max(0, gw.endAt - gwNow()) : 0, own: gw.ownerName, cap: cp && cc ? { id: cc.id, n: cc.name, g: g ? g.name : '?', p: Math.min(1, (Date.now() - cp.at) / GW_CAP_MS) } : null };
+}
+function gwBroadcastState(force) { const st = gwState(), k = JSON.stringify([st.own, st.cap && st.cap.id, st.cap && Math.round(st.cap.p * 10), Math.round(st.left / 1000)]); if (!force && k === gw.lastSt) return; gw.lastSt = k; broadcast(st, undefined, GW_ROOM); }
+function gwAnnounce(msg) { inRoom(GW_ROOM).forEach(function (c) { say(c, msg); }); }
+function gwCapCancel(why) { if (!gw.cap) return; gw.cap = null; if (why) gwAnnounce('🚩 ' + why); gwBroadcastState(true); }
+function gwEnd() {
+  gw.on = false; const g = gw.owner && guilds.get(gw.owner), name = g ? g.name : '';
+  gw.cap = null;
+  if (g) { g.members.forEach(function (mm) { mm.gk = (mm.gk | 0) + 1; }); saveGuilds(); guildOnline(g).forEach(function (x) { gwSendKeys(x); }); }
+  broadcast({ t: 'gwe', win: name }, undefined, GW_ROOM);
+  clients.forEach(function (c) { if (c.open && c.joined && c.room !== GW_ROOM) say(c, name ? '🏰 Guild War is over! Winner: ' + name + '.' : '🏰 Guild War is over. Nobody captured the flag.'); });
+  console.log('[guildwar] ended, winner: ' + (name || 'none'));
+}
+function gwStart(last) { gw.on = true; gw.wk = last; gw.endAt = last + GW_LEN; gw.owner = 0; gw.ownerName = ''; gw.cap = null; gw.lastSt = ''; gwNotify('start', Math.max(0, gw.endAt - gwNow())); console.log('[guildwar] started'); }
+function gwSendKeys(c) { const g = gwGuildOf(c), mm = g && g.members.get(c.uid); if (mm && mm.gk > 0) send(c, { t: 'gwk', n: mm.gk }); }
+function gwTick() {
+  const now = gwNow(), last = gwLastStart(now), next = last + WEEK;
+  if (!gw.on && now >= last && now < last + GW_LEN && gw.wk !== last) gwStart(last);
+  if (gw.on && now >= gw.endAt) gwEnd();
+  [['10', 600000], ['5', 300000]].forEach(function (a) { const key = next + ':' + a[0]; if (now >= next - a[1] && now < next - a[1] + 60000 && !gw.sent[key]) { gw.sent[key] = 1; gwNotify(a[0], next - now); } });
+  if (gw.on && gw.cap) {
+    const cc = clients.get(gw.cap.id);
+    if (!cc || !cc.open || cc.room !== GW_ROOM) gwCapCancel('The flag capture was interrupted.');
+    else if ((cc.deadAt || 0) >= gw.cap.at || cc.hp <= 0) gwCapCancel(cc.name + ' was defeated! The flag can be captured again.');
+    else if (Math.hypot(cc.x, cc.z) > GW_CAP_R + 2) gwCapCancel(cc.name + ' left the flag. The flag can be captured again.');
+    else if (Date.now() - gw.cap.at >= GW_CAP_MS) { const g = guilds.get(gw.cap.gid); if (g) { gw.owner = g.id; gw.ownerName = g.name; gwAnnounce('🚩 ' + g.name + ' captured the flag!'); } gw.cap = null; gwBroadcastState(true); }
+  }
+  if (gw.on) gwBroadcastState(false);
+}
+setInterval(function () { try { gwTick(); } catch (e) { console.log('gw error', e); } }, 250);
+function gwCanEnter(c, uid) { const gid = uid && userGuild.get(uid); return !!(gw.on && gid && guilds.get(gid)); }
+function gwHandle(c, m) {
+  if (m.t === 'gwcl') { const g = gwGuildOf(c), mm = g && g.members.get(c.uid); if (mm && mm.gk > 0) { const n = mm.gk; mm.gk = 0; saveGuilds(); send(c, { t: 'gwk2', n: n }); } return true; }
+  if (m.t === 'gwq') { send(c, gwInfoFor(c)); return true; }
+  if (m.t === 'gwcap') {
+    if (c.room !== GW_ROOM || !gw.on || !rate(c.gwr || (c.gwr = []), 3)) return true;
+    const g = gwGuildOf(c); if (!g) return true;
+    if (gw.cap) { say(c, '🚩 Someone is already capturing the flag. Defeat the capturer first!'); return true; }
+    if (gw.owner === g.id) { say(c, '🚩 Your guild already holds the flag.'); return true; }
+    if (c.hp <= 0 || (c.deadAt && Date.now() - c.deadAt < 3000)) return true;
+    if (Math.hypot(c.x, c.z) > GW_CAP_R) { say(c, '🚩 Move closer to the flag.'); return true; }
+    gw.cap = { id: c.id, gid: g.id, at: Date.now() }; gwAnnounce('🚩 ' + c.name + ' (' + g.name + ') started capturing the flag!'); gwBroadcastState(true); return true;
+  }
+  return false;
+}
 
 /* ====================== MARKET PLACE ====================== */
 const MK_PATH = '/moviex_market.json', MK_MAX_USER = 20, MK_MAX = 4000, MK_SLOTS = ['weapon', 'helmet', 'armor', 'pants', 'gloves', 'wings', 'necklace', 'ringL', 'ringR'];
@@ -288,9 +343,10 @@ function onMessage(c, txt) {
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
   if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   // join a map room (or switch rooms when the player travels)
-    const room = roomOf(m), was = c.joined ? c.room : null;
+    let room = roomOf(m); const was = c.joined ? c.room : null;
+    if (room === GW_ROOM) { const gu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (!gwCanEnter(c, gu)) { send(c, { t: 'gwno', msg: !gw.on ? 'Guild War is not running right now.' : 'Only guild members can enter the Guild War.' }); if (was !== null) return; room = 'plains'; } }
     if (was === room) { if (c.joined) send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   // same map reloaded: resend who is here
-    if (inRoom(room).filter(function (x) { return x !== c; }).length >= MAX_PLAYERS) { send(c, { t: 'full' }); if (!c.joined) c.sock.end(); return; }
+    if (inRoom(room).filter(function (x) { return x !== c; }).length >= (room === GW_ROOM ? 120 : MAX_PLAYERS)) { send(c, { t: 'full' }); if (!c.joined) c.sock.end(); return; }
     if (was !== null) broadcast({ t: 'l', id: c.id }, c, was);
     c.room = room;
     c.name = String(m.name || c.name || 'Player').replace(/[^A-Za-z0-9]/g, '').slice(0, 14) || ('Player' + c.id); c.lvl = num(m.lvl, 1, 150, 1) | 0;
@@ -299,7 +355,7 @@ function onMessage(c, txt) {
     const a = Math.random() * Math.PI * 2, r = isArena(room) ? 14 + Math.random() * 38 : 4 + Math.random() * 10; c.x = Math.cos(a) * r; c.z = Math.sin(a) * r; c.joined = true;
     send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) });
     broadcast({ t: 'j', p: pub(c) }, c, room);
-    try { socialJoined(c, was === null); } catch (e) {} return;
+    try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
   if (!c.joined) return;
   if (m.t === 'ld') {                                             // a dead player drops an item
@@ -325,6 +381,7 @@ function onMessage(c, txt) {
     send(o, { t: m.t, from: c.id, fn: c.name, p: p }); return;
   }
   if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); broadcast({ t: 'mk', s: id, rt: rt }, c, c.room); return; }
+  try { if (gwHandle(c, m)) return; } catch (e) { console.log('gw msg error', e); }
   try { if (social(c, m)) return; } catch (e) { console.log('social error', e); }
   if (m.t === 's') {
     if (!rate(c.states, STATE_PER_SEC)) return;
@@ -339,6 +396,7 @@ function onMessage(c, txt) {
   } else if (m.t === 'h') {                                       // attacker -> victim (damage before the victim's defence)
     const v = clients.get(m.to | 0); if (!v || !v.joined || v === c || v.room !== c.room) return;   // PK works in every map room (the client checks safe zones / PK mode)
     if (!rate(c.hits, HITS_PER_SEC)) return;
+    if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   // Guild War: no friendly fire, guild members only
     send(v, { t: 'h', from: c.id, n: c.name, d: Math.round(num(m.d, 1, MAX_HIT, 1)), c: m.c ? 1 : 0 });
   } else if (m.t === 'k') {                                       // victim reports its own death
     if (c.deadAt && Date.now() - c.deadAt < 3000) return; c.deadAt = Date.now(); c.deaths++;
