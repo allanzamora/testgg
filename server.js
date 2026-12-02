@@ -10,6 +10,7 @@ const server = http.createServer(function (req, res) {
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
 });
 
+
 function frame(str) {
   const p = Buffer.from(str), n = p.length; let h;
   if (n < 126) h = Buffer.from([0x81, n]); else if (n < 65536) h = Buffer.from([0x81, 126, n >> 8, n & 255]);
@@ -52,12 +53,11 @@ server.on('upgrade', function (req, sock) {
 });
 function drop(c) { if (!c.open) return; c.open = false; clients.delete(c.id); try { socialDrop(c); } catch (e) {} if (c.joined) broadcast({ t: 'l', id: c.id }, c, c.room); }
 
-
 function num(v, lo, hi, d) { v = +v; return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 function rate(arr, perSec) { const now = Date.now(); while (arr.length && now - arr[0] > 1000) arr.shift(); if (arr.length >= perSec) return false; arr.push(now); return true; }
 function pub(c) { return { id: c.id, name: c.name, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw, x: c.x, z: c.z, ry: c.ry, hp: c.hp, mh: c.mh, k: c.kills, d: c.deaths }; }
-const roomDead = new Map();  
-const roomLoot = new Map();   
+const roomDead = new Map();   
+const roomLoot = new Map();
 let lootSeq = 0; const LOOT_MS = 180000;
 function lootList(room) { const m = roomLoot.get(room), now = Date.now(), out = []; if (m) m.forEach(function (l, k) { if (now - l.at > LOOT_MS) m.delete(k); else out.push({ lid: l.lid, it: l.it, x: l.x, z: l.z }); }); return out; }
 function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)) }; }
@@ -70,12 +70,11 @@ function lim(c) { return isArena(c.room) ? ARENA_R : WORLD_LIM; }
 function top(room) { return inRoom(room || PVP_ROOM).sort(function (a, b) { return b.kills - a.kills || a.deaths - b.deaths; }).slice(0, 5).map(function (c) { return [c.name, c.kills, c.deaths]; }); }
 function small(o) { try { const s = JSON.stringify(o); return s.length < 3000 ? o : {}; } catch (e) { return {}; } }
 
-
+/* ====================== PARTY + GUILD ====================== */
 const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
-
 const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2', FB_PATH = '/moviex_guilds.json';
 let fbLoaded = false, saveTimer = null, fbDirty = false;
 function fbReq(method, body, cb, pth) {
@@ -105,7 +104,6 @@ function saveGuilds() {
 fbLoad();
 function say(c, msg) { send(c, { t: 'sm', msg: msg }); }
 function clean(sx, n) { return String(sx || '').replace(/[<>&]/g, '').trim().slice(0, n); }
-/* ---- party ---- */
 function partyMembers(pa) { return pa.members.map(function (id) { return clients.get(id); }).filter(function (x) { return x && x.open; }); }
 function partySend(pa, obj) { partyMembers(pa).forEach(function (x) { send(x, obj); }); }
 function partyState(pa) {
@@ -142,10 +140,12 @@ function socialDrop(c) { if (c.party) partyLeave(c, 'offline'); }
 
 
 const GW_ROOM = 'guildwar', GW_START_UTC_H = 12, GW_LEN = 30 * 60000, GW_CAP_MS = 10000, GW_CAP_R = 8, GW_OFFSET = +process.env.GW_OFFSET_MS || 0, WEEK = 7 * 86400000;
-const GW_TEST = process.env.GW_TEST === '1' || (process.env.GW_TEST !== '0' && Date.now() < Date.UTC(2026, 11, 6));
 const gw = { part: new Map(), on: false, endAt: 0, wk: 0, owner: 0, ownerName: '', cap: null, sent: {}, lastSt: '' };
 function gwNow() { return Date.now() + GW_OFFSET; }
-function gwLastStart(now) { const d = new Date(now); let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 1) % 7), GW_START_UTC_H, 0, 0); if (t > now) t -= WEEK; return t; }
+const GW_DAYS = [6, 1, 2];   
+function gwStarts(now) { const d = new Date(now), out = []; for (let i = -8; i <= 8; i++) { const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + i, GW_START_UTC_H, 0, 0); if (GW_DAYS.indexOf(new Date(t).getUTCDay()) >= 0) out.push(t); } return out; }
+function gwLastStart(now) { const a = gwStarts(now).filter(function (t) { return t <= now; }); return a[a.length - 1]; }
+function gwNextStart(now) { return gwStarts(now).filter(function (t) { return t > now; })[0]; }
 function gwGuildOf(c) { const gid = c.uid && userGuild.get(c.uid); return gid ? guilds.get(gid) : null; }
 function gwNotify(k, left) { clients.forEach(function (c) { if (c.open && c.joined && gwGuildOf(c)) send(c, { t: 'gwn', k: k, left: left }); }); }
 function gwInfoFor(c) { return { t: 'gwi', on: gw.on, left: gw.on ? Math.max(0, gw.endAt - gwNow()) : 0 }; }
@@ -170,10 +170,9 @@ function gwEnd() {
 function gwStart(last) { gw.on = true; gw.part = new Map(); gw.wk = last; gw.endAt = last + GW_LEN; gw.owner = 0; gw.ownerName = ''; gw.cap = null; gw.lastSt = ''; gwNotify('start', Math.max(0, gw.endAt - gwNow())); console.log('[guildwar] started'); }
 function gwSendKeys(c) { const g = gwGuildOf(c), mm = g && g.members.get(c.uid); if (mm && (mm.gk > 0 || mm.gf > 0)) send(c, { t: 'gwk', n: mm.gk | 0, f: mm.gf | 0 }); }
 function gwTick() {
-  const now = gwNow(), last = gwLastStart(now), next = last + WEEK;
+  const now = gwNow(), last = gwLastStart(now), next = gwNextStart(now);
   if (!gw.on && now >= last && now < last + GW_LEN && gw.wk !== last) gwStart(last);
   if (gw.on && now >= gw.endAt) gwEnd();
-  if (GW_TEST && !gw.on && Date.now() - (gw.endedAt || 0) > 20000) gwStart(now);
   [['10', 600000], ['5', 300000]].forEach(function (a) { const key = next + ':' + a[0]; if (now >= next - a[1] && now < next - a[1] + 60000 && !gw.sent[key]) { gw.sent[key] = 1; gwNotify(a[0], next - now); } });
   if (gw.on && gw.cap) {
     const cc = clients.get(gw.cap.id);
@@ -278,20 +277,20 @@ function social(c, m) {
   if (t === 'pl') { if (c.party) { const pa = parties.get(c.party); partyLeave(c, 'left'); if (pa) partySend(pa, { t: 'sm', msg: '👥 ' + c.name + ' left the party.' }); } return true; }
   if (t === 'pk') { const pa = parties.get(c.party); if (!pa || pa.leader !== c.id) return true; const v = clients.get(m.id | 0); if (v && v.party === pa.id && v !== c) { partyLeave(v, 'kicked'); say(v, 'You were removed from the party.'); } return true; }
   if (t === 'pc') { const pa = parties.get(c.party); if (pa && rate(c.chat || (c.chat = []), 3)) partySend(pa, { t: 'pc', n: c.name, msg: clean(m.msg, 120) }); return true; }
-  if (t === 'px') {                                              
+  if (t === 'px') {                                               // a party member killed a mob: share EXP with members nearby
     const pa = parties.get(c.party); if (!pa || !rate(c.pxr || (c.pxr = []), 20)) return true;
     const base = num(m.x, 0, 5e6, 0); if (base <= 0) return true;
     const near = partyMembers(pa).filter(function (x) { return x === c || (x.room === c.room && (c.room.indexOf('x_') === 0 || Math.hypot(x.x - c.x, x.z - c.z) <= 80)); });
     const share = Math.floor(base / near.length); near.forEach(function (x) { send(x, { t: 'px', x: share, n: near.length }); });
     return true;
   }
-  if (t === 'pdr') {                                        
+  if (t === 'pdr') {                                              // a party member's kill dropped loot: every member nearby gets their own copy on the floor
     const pa = parties.get(c.party); if (!pa || !rate(c.pdr || (c.pdr = []), 20) || !Array.isArray(m.ids)) return true;
     const ids = m.ids.slice(0, 12).map(function (x) { return String(x).replace(/[^A-Za-z0-9_#~\-]/g, '').slice(0, 40); }).filter(Boolean), gold = num(m.g, 0, 5e6, 0);
     partyMembers(pa).forEach(function (x) { if (x !== c && x.open && x.room === c.room && Math.hypot(x.x - c.x, x.z - c.z) <= 90) send(x, { t: 'pdr', ids: ids, g: gold, x: num(m.x, -2000, 2000, 0), z: num(m.z, -2000, 2000, 0) }); });
     return true;
   }
-  if (t === 'ch') {                                              
+  if (t === 'ch') {                                               // chat: world / map / whisper (guild chat is 'gc')
     if (!rate(c.chr || (c.chr = []), 2)) { say(c, 'You are chatting too fast.'); return true; }
     const msg = clean(m.msg, 120); if (!msg) return true; const ch = m.c;
     if (ch === 'world') { if (Date.now() - (c.lastWorld || 0) < 3000) { say(c, 'World chat cooldown: 3 seconds.'); return true; } c.lastWorld = Date.now(); const o = { t: 'ch', c: 'world', n: c.name, msg: msg }; clients.forEach(function (x) { if (x.joined && x.open) send(x, o); }); }
@@ -368,18 +367,18 @@ function onMessage(c, txt) {
     try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
   if (!c.joined) return;
-  if (m.t === 'ld') {                                             
+  if (m.t === 'ld') {                                             // a dead player drops an item
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.ldr || (c.ldr = []), 0.5)) return;
     const it = lootItem(m.it); if (!it) return; const lid = 'L' + (++lootSeq);
     const l = { lid: lid, it: it, x: num(m.x, -lim(c), lim(c), 0), z: num(m.z, -lim(c), lim(c), 0), at: Date.now() };
     if (!roomLoot.has(c.room)) roomLoot.set(c.room, new Map()); roomLoot.get(c.room).set(lid, l);
     broadcast({ t: 'ld', l: { lid: lid, it: it, x: l.x, z: l.z } }, undefined, c.room); return;
   }
-  if (m.t === 'lp') {                                            
+  if (m.t === 'lp') {                                             // pick up: first request wins
     const rl = roomLoot.get(c.room), l = rl && rl.get(String(m.lid)); if (!l || !c.joined || !rate(c.lpr || (c.lpr = []), 5)) return;
     rl.delete(l.lid); send(c, { t: 'lg', it: l.it }); broadcast({ t: 'lx', lid: l.lid }, undefined, c.room); return;
   }
-  if (m.t === 'dq' || m.t === 'da' || m.t === 'dn' || m.t === 'dx') {      
+  if (m.t === 'dq' || m.t === 'da' || m.t === 'dn' || m.t === 'dx') {          // duel messages: relayed to the other player in the same room
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.dur || (c.dur = []), 6)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     send(o, { t: m.t, from: c.id, fn: c.name, cx: +m.cx || 0, cz: +m.cz || 0, r: m.r === 'lost' ? 'lost' : 'draw' }); return;
@@ -410,12 +409,12 @@ function onMessage(c, txt) {
   } else if (m.t === 'e') {
     c.look = small(m.look); c.eq = small(m.eq); c.cw = small(m.cw); c.lvl = num(m.lvl, 1, 150, c.lvl) | 0;
     broadcast({ t: 'e', id: c.id, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw }, c, c.room);
-  } else if (m.t === 'h') {                                      
+  } else if (m.t === 'h') {                 
     const v = clients.get(m.to | 0); if (!v || !v.joined || v === c || v.room !== c.room) return;  
     if (!rate(c.hits, HITS_PER_SEC)) return;
     if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   
     send(v, { t: 'h', from: c.id, n: c.name, d: Math.round(num(m.d, 1, MAX_HIT, 1)), c: m.c ? 1 : 0 });
-  } else if (m.t === 'k') {                                      
+  } else if (m.t === 'k') {                                    
     if (c.deadAt && Date.now() - c.deadAt < 3000) return; c.deadAt = Date.now(); c.deaths++;
     const k = clients.get(m.by | 0); if (k && k !== c && k.joined) k.kills++;
     broadcast({ t: 'k', killer: k ? k.id : 0, kn: k ? k.name : '', victim: c.id, vn: c.name, top: top(c.room) }, undefined, c.room);
