@@ -10,7 +10,7 @@ const server = http.createServer(function (req, res) {
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
 });
 
-/* ---------- minimal RFC 6455 WebSocket ---------- */
+
 function frame(str) {
   const p = Buffer.from(str), n = p.length; let h;
   if (n < 126) h = Buffer.from([0x81, n]); else if (n < 65536) h = Buffer.from([0x81, 126, n >> 8, n & 255]);
@@ -71,7 +71,7 @@ function lim(c) { return isArena(c.room) ? ARENA_R : WORLD_LIM; }
 function top(room) { return inRoom(room || PVP_ROOM).sort(function (a, b) { return b.kills - a.kills || a.deaths - b.deaths; }).slice(0, 5).map(function (c) { return [c.name, c.kills, c.deaths]; }); }
 function small(o) { try { const s = JSON.stringify(o); return s.length < 3000 ? o : {}; } catch (e) { return {}; } }
 
-
+/* ====================== PARTY + GUILD ====================== */
 const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
@@ -142,8 +142,13 @@ function socialJoined(c, first) {
 function socialDrop(c) { if (c.party) partyLeave(c, 'offline'); }
 
 
+/* ====================== GUILD WAR ======================
+   Every Saturday 8:00 PM - 8:30 PM PH time (UTC+8 = 12:00-12:30 UTC). Only guild members can enter room 'guildwar'.
+   One flag in the middle: stand near it and press "Capture the Flag" (hold 10 s). Only one capturer at a time; if the capturer
+   is killed (or leaves) the capture stops and anyone may start again. The guild that owns the flag when time is up wins:
+   every member gets 1 Dragon Key (claimed by the client the next time it is online). Test: env GW_OFFSET_MS shifts the server clock. */
 const GW_ROOM = 'guildwar', GW_START_UTC_H = 12, GW_LEN = 30 * 60000, GW_CAP_MS = 10000, GW_CAP_R = 8, GW_OFFSET = +process.env.GW_OFFSET_MS || 0, WEEK = 7 * 86400000;
-const GW_TEST = process.env.GW_TEST === '1' || (process.env.GW_TEST !== '0' && Date.now() < Date.UTC(2026, 11, 6));   
+const GW_TEST = process.env.GW_TEST === '1' || (process.env.GW_TEST !== '0' && Date.now() < Date.UTC(2026, 11, 6));   // TEST MODE: Guild War runs non-stop until Dec 6 2026 (set GW_TEST=0 on Render to turn it off sooner)   // test mode: Guild War runs non-stop (30 min rounds, 20 s break) - remove the variable for the real Saturday schedule
 const gw = { on: false, endAt: 0, wk: 0, owner: 0, ownerName: '', cap: null, sent: {}, lastSt: '' };
 function gwNow() { return Date.now() + GW_OFFSET; }
 function gwLastStart(now) { const d = new Date(now); let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 1) % 7), GW_START_UTC_H, 0, 0); if (t > now) t -= WEEK; return t; }
@@ -178,7 +183,7 @@ function gwTick() {
     if (!cc || !cc.open || cc.room !== GW_ROOM) gwCapCancel('The flag capture was interrupted.');
     else if ((cc.deadAt || 0) >= gw.cap.at || cc.hp <= 0) gwCapCancel(cc.name + ' was defeated! The flag can be captured again.');
     else if (Math.hypot(cc.x, cc.z) > GW_CAP_R + 2) gwCapCancel(cc.name + ' left the flag. The flag can be captured again.');
-    else if (Date.now() - gw.cap.at >= GW_CAP_MS) { const g = guilds.get(gw.cap.gid); if (g) { gw.owner = g.id; gw.ownerName = g.name; gwAnnounce('🚩 ' + g.name + ' captured the flag!'); } gw.cap = null; gwBroadcastState(true); }
+    else if (Date.now() - gw.cap.at >= GW_CAP_MS) { const g = guilds.get(gw.cap.gid); if (g) { gw.owner = g.id; gw.ownerName = g.name; gwAnnounce('🚩 ' + g.name + ' captured the flag!'); { const wo = { t: 'ch', c: 'world', n: '[Guild War]', msg: g.name + ' captured the flag!' }; clients.forEach(function (x) { if (x.joined && x.open) send(x, wo); }); } } gw.cap = null; gwBroadcastState(true); }
   }
   if (gw.on) gwBroadcastState(false);
 }
