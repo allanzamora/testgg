@@ -3,6 +3,7 @@
 const http = require('http'), crypto = require('crypto'), fs = require('fs'), path = require('path');
 const PORT = +process.env.PORT || 8080, MAX_PLAYERS = 40, MAX_TOTAL = 400, GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_HIT = 2000000, HITS_PER_SEC = 15, STATE_PER_SEC = 25, IDLE_MS = 45000, ARENA_R = 68, WORLD_LIM = 600, PVP_ROOM = 'pvp';
+const MIN_BUILD = 12;   
 const clients = new Map(); let nextId = 1;
 
 const server = http.createServer(function (req, res) {
@@ -10,7 +11,6 @@ const server = http.createServer(function (req, res) {
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
 });
 
-/* ---------- minimal RFC 6455 WebSocket ---------- */
 function frame(str) {
   const p = Buffer.from(str), n = p.length; let h;
   if (n < 126) h = Buffer.from([0x81, n]); else if (n < 65536) h = Buffer.from([0x81, 126, n >> 8, n & 255]);
@@ -57,8 +57,8 @@ function drop(c) { if (!c.open) return; c.open = false; clients.delete(c.id); tr
 function num(v, lo, hi, d) { v = +v; return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 function rate(arr, perSec) { const now = Date.now(); while (arr.length && now - arr[0] > 1000) arr.shift(); if (arr.length >= perSec) return false; arr.push(now); return true; }
 function pub(c) { return { id: c.id, name: c.name, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw, x: c.x, z: c.z, ry: c.ry, hp: c.hp, mh: c.mh, k: c.kills, d: c.deaths }; }
-const roomDead = new Map();   // room -> Map(mobId -> respawn-at ms): shared mob kills so everyone in a map sees the same mobs
-const roomLoot = new Map();   // room -> Map(lid -> {lid,it,x,z,at}) items dropped by dead players (first come, first served)
+const roomDead = new Map(); 
+const roomLoot = new Map();
 let lootSeq = 0; const LOOT_MS = 180000;
 function lootList(room) { const m = roomLoot.get(room), now = Date.now(), out = []; if (m) m.forEach(function (l, k) { if (now - l.at > LOOT_MS) m.delete(k); else out.push({ lid: l.lid, it: l.it, x: l.x, z: l.z }); }); return out; }
 function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)) }; }
@@ -106,7 +106,7 @@ function saveGuilds() {
 fbLoad();
 function say(c, msg) { send(c, { t: 'sm', msg: msg }); }
 function clean(sx, n) { return String(sx || '').replace(/[<>&]/g, '').trim().slice(0, n); }
-/* ---- party ---- */
+
 function partyMembers(pa) { return pa.members.map(function (id) { return clients.get(id); }).filter(function (x) { return x && x.open; }); }
 function partySend(pa, obj) { partyMembers(pa).forEach(function (x) { send(x, obj); }); }
 function partyState(pa) {
@@ -122,7 +122,7 @@ function partyLeave(c, why) {
 }
 function partyJoin(c, pa) { pa.members.push(c.id); c.party = pa.id; partyState(pa); }
 setInterval(function () { parties.forEach(partyState); }, 2000);
-/* ---- guild ---- */
+
 function guildView(g) {
   return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
 }
@@ -141,12 +141,10 @@ function socialJoined(c, first) {
 }
 function socialDrop(c) { if (c.party) partyLeave(c, 'offline'); }
 
-
-
 const GW_ROOM = 'guildwar', GW_START_UTC_H = 12, GW_LEN = 30 * 60000, GW_CAP_MS = 10000, GW_CAP_R = 8, GW_OFFSET = +process.env.GW_OFFSET_MS || 0, WEEK = 7 * 86400000;
 const gw = { part: new Map(), on: false, endAt: 0, wk: 0, owner: 0, ownerName: '', cap: null, sent: {}, lastSt: '' };
 function gwNow() { return Date.now() + GW_OFFSET; }
-const GW_DAYS = [6, 1, 2];  
+const GW_DAYS = [6, 1, 2];
 function gwStarts(now) { const d = new Date(now), out = []; for (let i = -8; i <= 8; i++) { const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + i, GW_START_UTC_H, 0, 0); if (GW_DAYS.indexOf(new Date(t).getUTCDay()) >= 0) out.push(t); } return out; }
 function gwLastStart(now) { const a = gwStarts(now).filter(function (t) { return t <= now; }); return a[a.length - 1]; }
 function gwNextStart(now) { return gwStarts(now).filter(function (t) { return t > now; })[0]; }
@@ -205,6 +203,7 @@ function gwHandle(c, m) {
 }
 
 
+const MK_TAX = 0.12; 
 const MK_PATH = '/moviex_market.json', MK_MAX_USER = 20, MK_MAX = 4000, MK_SLOTS = ['weapon', 'helmet', 'armor', 'pants', 'gloves', 'wings', 'necklace', 'ringL', 'ringR'];
 const market = new Map(), mkEarn = new Map(); let nextMk = 1, mkLoaded = false, mkDirty = false, mkTimer = null;
 function mkPack() { const l = {}, e = {}; market.forEach(function (x, k) { l[k] = x; }); mkEarn.forEach(function (x, k) { if (x.g || x.d) e[k] = x; }); return { listings: l, earn: e, next: nextMk }; }
@@ -244,9 +243,9 @@ function mkHandle(c, m) {
     const x = market.get(String(m.id));
     if (!x) { send(c, { t: 'mxbk', ok: 0, msg: 'That item was already sold or removed.' }); return true; }
     if (x.uid === c.uid) { send(c, { t: 'mxbk', ok: 0, msg: 'You cannot buy your own item.' }); return true; }
-    market.delete(x.id); const e = mkEarn.get(x.uid) || { g: 0, d: 0 }; e[x.cur] += x.p; mkEarn.set(x.uid, e); mkSave();
+    market.delete(x.id); const e = mkEarn.get(x.uid) || { g: 0, d: 0 }; const net = x.p - Math.floor(x.p * MK_TAX); e[x.cur] += net; mkEarn.set(x.uid, e); mkSave();
     send(c, { t: 'mxbk', ok: 1, it: x.it, p: x.p, cur: x.cur, id: x.id, slot: x.slot, sn: x.sn });
-    clients.forEach(function (o) { if (o.uid === x.uid && o.open && o.joined) send(o, { t: 'mxe', msg: c.name + ' bought your item for ' + x.p + (x.cur === 'd' ? ' diamonds' : ' gold') + '. Collect it at the Market Place.' }); });
+    clients.forEach(function (o) { if (o.uid === x.uid && o.open && o.joined) send(o, { t: 'mxe', msg: c.name + ' bought your item for ' + x.p + (x.cur === 'd' ? ' diamonds' : ' gold') + ' (you get ' + net + ' after 12% tax). Collect it at the Market Place.' }); });
     return true;
   }
   if (t === 'mxc') {
@@ -260,7 +259,7 @@ function mkHandle(c, m) {
 function social(c, m) {
   const t = m.t;
   if (t.length === 3 && t.indexOf('mx') === 0) return mkHandle(c, m);
-  if (t === 'pi' || t === 'pn') {                                 // invite to party (by id or by name)
+  if (t === 'pi' || t === 'pn') {                                 
     let v = null; if (t === 'pi') v = clients.get(m.to | 0); else { const nm = clean(m.name, 20).toLowerCase(); clients.forEach(function (x) { if (x.joined && x.open && x.name.toLowerCase() === nm) v = x; }); }
     if (!v || !v.joined || v === c) { say(c, 'Player not found (they must be online).'); return true; }
     if (v.party) { say(c, v.name + ' is already in a party.'); return true; }
@@ -281,20 +280,20 @@ function social(c, m) {
   if (t === 'pl') { if (c.party) { const pa = parties.get(c.party); partyLeave(c, 'left'); if (pa) partySend(pa, { t: 'sm', msg: '👥 ' + c.name + ' left the party.' }); } return true; }
   if (t === 'pk') { const pa = parties.get(c.party); if (!pa || pa.leader !== c.id) return true; const v = clients.get(m.id | 0); if (v && v.party === pa.id && v !== c) { partyLeave(v, 'kicked'); say(v, 'You were removed from the party.'); } return true; }
   if (t === 'pc') { const pa = parties.get(c.party); if (pa && rate(c.chat || (c.chat = []), 3)) partySend(pa, { t: 'pc', n: c.name, msg: clean(m.msg, 120) }); return true; }
-  if (t === 'px') {                                               // a party member killed a mob: share EXP with members nearby
+  if (t === 'px') {
     const pa = parties.get(c.party); if (!pa || !rate(c.pxr || (c.pxr = []), 20)) return true;
     const base = num(m.x, 0, 5e6, 0); if (base <= 0) return true;
     const near = partyMembers(pa).filter(function (x) { return x === c || (x.room === c.room && (c.room.indexOf('x_') === 0 || Math.hypot(x.x - c.x, x.z - c.z) <= 80)); });
     const share = Math.floor(base / near.length); near.forEach(function (x) { send(x, { t: 'px', x: share, n: near.length }); });
     return true;
   }
-  if (t === 'pdr') {                                             
+  if (t === 'pdr') {    
     const pa = parties.get(c.party); if (!pa || !rate(c.pdr || (c.pdr = []), 20) || !Array.isArray(m.ids)) return true;
     const ids = m.ids.slice(0, 12).map(function (x) { return String(x).replace(/[^A-Za-z0-9_#~\-]/g, '').slice(0, 40); }).filter(Boolean), gold = num(m.g, 0, 5e6, 0);
     partyMembers(pa).forEach(function (x) { if (x !== c && x.open && x.room === c.room && Math.hypot(x.x - c.x, x.z - c.z) <= 90) send(x, { t: 'pdr', ids: ids, g: gold, x: num(m.x, -2000, 2000, 0), z: num(m.z, -2000, 2000, 0) }); });
     return true;
   }
-  if (t === 'ch') {                                               
+  if (t === 'ch') {                                         
     if (!rate(c.chr || (c.chr = []), 2)) { say(c, 'You are chatting too fast.'); return true; }
     const msg = clean(m.msg, 120); if (!msg) return true; const ch = m.c;
     if (ch === 'world') { if (Date.now() - (c.lastWorld || 0) < 3000) { say(c, 'World chat cooldown: 3 seconds.'); return true; } c.lastWorld = Date.now(); const o = { t: 'ch', c: 'world', n: c.name, msg: msg }; clients.forEach(function (x) { if (x.joined && x.open) send(x, o); }); }
@@ -306,7 +305,7 @@ function social(c, m) {
     }
     return true;
   }
-  /* ---- guild ---- */
+
   if (t[0] !== 'g' || t === 'gok') return false;
   if (!c.uid) { say(c, 'Guild needs a logged-in account id.'); return true; }
   const gid = userGuild.get(c.uid), mine = gid && guilds.get(gid);
@@ -356,6 +355,7 @@ function onMessage(c, txt) {
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
   if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   
+    if ((+m.b || 0) < MIN_BUILD) { send(c, { t: 'upd', min: MIN_BUILD }); setTimeout(function () { try { c.sock.destroy(); } catch (e) {} }, 400); return; }
     let room = roomOf(m); const was = c.joined ? c.room : null;
     if (room === GW_ROOM) { const gu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (gwCanEnter(c, gu)) gw.part.set(gu, userGuild.get(gu)); else { send(c, { t: 'gwno', msg: !gw.on ? 'Guild War is not running right now.' : 'Only guild members can enter the Guild War.' }); if (was !== null) return; room = 'plains'; } }
     if (was === room) { if (c.joined) send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   
@@ -371,18 +371,18 @@ function onMessage(c, txt) {
     try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
   if (!c.joined) return;
-  if (m.t === 'ld') {                                             
+  if (m.t === 'ld') {                               
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.ldr || (c.ldr = []), 0.5)) return;
     const it = lootItem(m.it); if (!it) return; const lid = 'L' + (++lootSeq);
     const l = { lid: lid, it: it, x: num(m.x, -lim(c), lim(c), 0), z: num(m.z, -lim(c), lim(c), 0), at: Date.now() };
     if (!roomLoot.has(c.room)) roomLoot.set(c.room, new Map()); roomLoot.get(c.room).set(lid, l);
     broadcast({ t: 'ld', l: { lid: lid, it: it, x: l.x, z: l.z } }, undefined, c.room); return;
   }
-  if (m.t === 'lp') {                                             // pick up: first request wins
+  if (m.t === 'lp') {                                             
     const rl = roomLoot.get(c.room), l = rl && rl.get(String(m.lid)); if (!l || !c.joined || !rate(c.lpr || (c.lpr = []), 5)) return;
     rl.delete(l.lid); send(c, { t: 'lg', it: l.it }); broadcast({ t: 'lx', lid: l.lid }, undefined, c.room); return;
   }
-  if (m.t === 'dq' || m.t === 'da' || m.t === 'dn' || m.t === 'dx') {         
+  if (m.t === 'dq' || m.t === 'da' || m.t === 'dn' || m.t === 'dx') {          
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.dur || (c.dur = []), 6)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     send(o, { t: m.t, from: c.id, fn: c.name, cx: +m.cx || 0, cz: +m.cz || 0, r: m.r === 'lost' ? 'lost' : 'draw' }); return;
@@ -413,10 +413,10 @@ function onMessage(c, txt) {
   } else if (m.t === 'e') {
     c.look = small(m.look); c.eq = small(m.eq); c.cw = small(m.cw); c.lvl = num(m.lvl, 1, 150, c.lvl) | 0;
     broadcast({ t: 'e', id: c.id, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw }, c, c.room);
-  } else if (m.t === 'h') {                                      
+  } else if (m.t === 'h') {                                       
     const v = clients.get(m.to | 0); if (!v || !v.joined || v === c || v.room !== c.room) return;   
     if (!rate(c.hits, HITS_PER_SEC)) return;
-    if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   // Guild War: no friendly fire, guild members only
+    if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   
     send(v, { t: 'h', from: c.id, n: c.name, d: Math.round(num(m.d, 1, MAX_HIT, 1)), c: m.c ? 1 : 0 });
   } else if (m.t === 'k') {                                     
     if (c.deadAt && Date.now() - c.deadAt < 3000) return; c.deadAt = Date.now(); c.deaths++;
