@@ -3,7 +3,6 @@
 const http = require('http'), crypto = require('crypto'), fs = require('fs'), path = require('path');
 const PORT = +process.env.PORT || 8080, MAX_PLAYERS = 40, MAX_TOTAL = 400, GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_HIT = 2000000, HITS_PER_SEC = 15, STATE_PER_SEC = 25, IDLE_MS = 45000, ARENA_R = 68, WORLD_LIM = 600, PVP_ROOM = 'pvp';
-const MIN_BUILD = 15;   
 const clients = new Map(); let nextId = 1;
 
 const server = http.createServer(function (req, res) {
@@ -58,8 +57,8 @@ function drop(c) { if (!c.open) return; try { if (c.joined && c.room === SV_ROOM
 function num(v, lo, hi, d) { v = +v; return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 function rate(arr, perSec) { const now = Date.now(); while (arr.length && now - arr[0] > 1000) arr.shift(); if (arr.length >= perSec) return false; arr.push(now); return true; }
 function pub(c) { return { id: c.id, name: c.name, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw, x: c.x, z: c.z, ry: c.ry, hp: c.hp, mh: c.mh, k: c.kills, d: c.deaths }; }
-const roomDead = new Map();   // room -> Map(mobId -> respawn-at ms): shared mob kills so everyone in a map sees the same mobs
-const roomLoot = new Map();   // room -> Map(lid -> {lid,it,x,z,at}) items dropped by dead players (first come, first served)
+const roomDead = new Map();   
+const roomLoot = new Map();   
 let lootSeq = 0; const LOOT_MS = 180000;
 function lootList(room) { const m = roomLoot.get(room), now = Date.now(), out = []; if (m) m.forEach(function (l, k) { if (now - l.at > LOOT_MS) m.delete(k); else out.push({ lid: l.lid, it: l.it, x: l.x, z: l.z }); }); return out; }
 function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)) }; }
@@ -72,7 +71,7 @@ function lim(c) { return isArena(c.room) ? ARENA_R : WORLD_LIM; }
 function top(room) { return inRoom(room || PVP_ROOM).sort(function (a, b) { return b.kills - a.kills || a.deaths - b.deaths; }).slice(0, 5).map(function (c) { return [c.name, c.kills, c.deaths]; }); }
 function small(o) { try { const s = JSON.stringify(o); return s.length < 3000 ? o : {}; } catch (e) { return {}; } }
 
-/* ====================== PARTY + GUILD ====================== */
+
 const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
@@ -316,7 +315,7 @@ function mkHandle(c, m) {
 function social(c, m) {
   const t = m.t;
   if (t.length === 3 && t.indexOf('mx') === 0) return mkHandle(c, m);
-  if (t === 'pi' || t === 'pn') {                                
+  if (t === 'pi' || t === 'pn') {                                 // invite to party (by id or by name)
     let v = null; if (t === 'pi') v = clients.get(m.to | 0); else { const nm = clean(m.name, 20).toLowerCase(); clients.forEach(function (x) { if (x.joined && x.open && x.name.toLowerCase() === nm) v = x; }); }
     if (!v || !v.joined || v === c) { say(c, 'Player not found (they must be online).'); return true; }
     if (v.party) { say(c, v.name + ' is already in a party.'); return true; }
@@ -337,20 +336,20 @@ function social(c, m) {
   if (t === 'pl') { if (c.party) { const pa = parties.get(c.party); partyLeave(c, 'left'); if (pa) partySend(pa, { t: 'sm', msg: '👥 ' + c.name + ' left the party.' }); } return true; }
   if (t === 'pk') { const pa = parties.get(c.party); if (!pa || pa.leader !== c.id) return true; const v = clients.get(m.id | 0); if (v && v.party === pa.id && v !== c) { partyLeave(v, 'kicked'); say(v, 'You were removed from the party.'); } return true; }
   if (t === 'pc') { const pa = parties.get(c.party); if (pa && rate(c.chat || (c.chat = []), 3)) partySend(pa, { t: 'pc', n: c.name, msg: clean(m.msg, 120) }); return true; }
-  if (t === 'px') {                                               
+  if (t === 'px') {                                               // a party member killed a mob: share EXP with members nearby
     const pa = parties.get(c.party); if (!pa || !rate(c.pxr || (c.pxr = []), 20)) return true;
     const base = num(m.x, 0, 5e6, 0); if (base <= 0) return true;
     const near = partyMembers(pa).filter(function (x) { return x === c || (x.room === c.room && (c.room.indexOf('x_') === 0 || Math.hypot(x.x - c.x, x.z - c.z) <= 80)); });
     const share = Math.floor(base / near.length); near.forEach(function (x) { send(x, { t: 'px', x: share, n: near.length }); });
     return true;
   }
-  if (t === 'pdr') {                                              
+  if (t === 'pdr') {                                              // a party member's kill dropped loot: every member nearby gets their own copy on the floor
     const pa = parties.get(c.party); if (!pa || !rate(c.pdr || (c.pdr = []), 20) || !Array.isArray(m.ids)) return true;
     const ids = m.ids.slice(0, 12).map(function (x) { return String(x).replace(/[^A-Za-z0-9_#~\-]/g, '').slice(0, 40); }).filter(Boolean), gold = num(m.g, 0, 5e6, 0);
     partyMembers(pa).forEach(function (x) { if (x !== c && x.open && x.room === c.room && Math.hypot(x.x - c.x, x.z - c.z) <= 90) send(x, { t: 'pdr', ids: ids, g: gold, x: num(m.x, -2000, 2000, 0), z: num(m.z, -2000, 2000, 0) }); });
     return true;
   }
-  if (t === 'ch') {                                               
+  if (t === 'ch') {                                               // chat: world / map / whisper (guild chat is 'gc')
     if (!rate(c.chr || (c.chr = []), 2)) { say(c, 'You are chatting too fast.'); return true; }
     const msg = clean(m.msg, 120); if (!msg) return true; const ch = m.c;
     if (ch === 'world') { if (Date.now() - (c.lastWorld || 0) < 3000) { say(c, 'World chat cooldown: 3 seconds.'); return true; } c.lastWorld = Date.now(); const o = { t: 'ch', c: 'world', n: c.name, msg: msg }; clients.forEach(function (x) { if (x.joined && x.open) send(x, o); }); }
@@ -362,7 +361,7 @@ function social(c, m) {
     }
     return true;
   }
-
+  /* ---- guild ---- */
   if (t[0] !== 'g' || t === 'gok') return false;
   if (!c.uid) { say(c, 'Guild needs a logged-in account id.'); return true; }
   const gid = userGuild.get(c.uid), mine = gid && guilds.get(gid);
@@ -411,13 +410,11 @@ function onMessage(c, txt) {
   c.last = Date.now(); let m; try { m = JSON.parse(txt); } catch (e) { return; }
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
-  if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   
-    if (m.b !== undefined) c.b = +m.b || 0;   
-    if ((c.b || 0) < MIN_BUILD) { send(c, { t: 'upd', min: MIN_BUILD }); setTimeout(function () { try { c.sock.destroy(); } catch (e) {} }, 400); return; }
+  if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   // join a map room (or switch rooms when the player travels)
     let room = roomOf(m); const was = c.joined ? c.room : null;
     if (room === GW_ROOM) { const gu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (gwCanEnter(c, gu)) gw.part.set(gu, userGuild.get(gu)); else { send(c, { t: 'gwno', msg: !gw.on ? 'Guild War is not running right now.' : 'Only guild members can enter the Guild War.' }); if (was !== null) return; room = 'plains'; } }
     if (room === SV_ROOM && was !== SV_ROOM) { const why = svEnter(c); if (why) { send(c, { t: 'svno', msg: why }); if (was !== null) return; room = 'plains'; } }
-    if (was === room) { if (c.joined) send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   
+    if (was === room) { if (c.joined) send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   // same map reloaded: resend who is here
     if (inRoom(room).filter(function (x) { return x !== c; }).length >= ((room === GW_ROOM || room === SV_ROOM) ? 120 : MAX_PLAYERS)) { send(c, { t: 'full' }); if (!c.joined) c.sock.end(); return; }
     if (was === SV_ROOM && room !== SV_ROOM) svLeave(c);
     if (was !== null) broadcast({ t: 'l', id: c.id }, c, was);
@@ -433,30 +430,30 @@ function onMessage(c, txt) {
     try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
   if (!c.joined) return;
-  if (m.t === 'ld') {                                             
+  if (m.t === 'ld') {                                             // a dead player drops an item
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.ldr || (c.ldr = []), 0.5)) return;
     const it = lootItem(m.it); if (!it) return; const lid = 'L' + (++lootSeq);
     const l = { lid: lid, it: it, x: num(m.x, -lim(c), lim(c), 0), z: num(m.z, -lim(c), lim(c), 0), at: Date.now() };
     if (!roomLoot.has(c.room)) roomLoot.set(c.room, new Map()); roomLoot.get(c.room).set(lid, l);
     broadcast({ t: 'ld', l: { lid: lid, it: it, x: l.x, z: l.z } }, undefined, c.room); return;
   }
-  if (m.t === 'lp') {                                             
+  if (m.t === 'lp') {                                             // pick up: first request wins
     const rl = roomLoot.get(c.room), l = rl && rl.get(String(m.lid)); if (!l || !c.joined || !rate(c.lpr || (c.lpr = []), 5)) return;
     rl.delete(l.lid); send(c, { t: 'lg', it: l.it }); broadcast({ t: 'lx', lid: l.lid }, undefined, c.room); return;
   }
-  if (m.t === 'dq' || m.t === 'da' || m.t === 'dn' || m.t === 'dx') {         
+  if (m.t === 'dq' || m.t === 'da' || m.t === 'dn' || m.t === 'dx') {          // duel messages: relayed to the other player in the same room
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.dur || (c.dur = []), 6)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     send(o, { t: m.t, from: c.id, fn: c.name, cx: +m.cx || 0, cz: +m.cz || 0, r: m.r === 'lost' ? 'lost' : 'draw' }); return;
   }
-  if (m.t === 'tq' || m.t === 'ta' || m.t === 'tn' || m.t === 'to' || m.t === 'tl' || m.t === 'tc' || m.t === 'tx' || m.t === 'vq' || m.t === 'vr') {   
+  if (m.t === 'tq' || m.t === 'ta' || m.t === 'tn' || m.t === 'to' || m.t === 'tl' || m.t === 'tc' || m.t === 'tx' || m.t === 'vq' || m.t === 'vr') {   // TRADE + VIEW (v8): relayed to the other player in the same room (the clients do the item swap after both confirm)
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.trr || (c.trr = []), 14)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     let p = {}; try { const j = JSON.stringify(m.p || {}); if (j.length < 8000) p = m.p || {}; } catch (e) {}
     send(o, { t: m.t, from: c.id, fn: c.name, p: p }); return;
   }
   if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); broadcast({ t: 'mk', s: id, rt: rt, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [] }, c, c.room); return; }
-  if (m.t === 'ms' || m.t === 'mr' || m.t === 'md' || m.t === 'mh') {           
+  if (m.t === 'ms' || m.t === 'mr' || m.t === 'md' || m.t === 'mh') {            // shared mobs: the player who aggroed a mob simulates it and streams it to the room; others send their damage to that owner
     if (!c.joined || c.room.indexOf('x_') === 0) return;
     if (m.t === 'md' || m.t === 'mh') { if (!rate(c.mdr || (c.mdr = []), 60)) return; const o = clients.get(m.to | 0); if (!o || !o.open || o.room !== c.room || o === c) return; send(o, { t: m.t, s: String(m.s || '').slice(0, 40), d: num(m.d, 0, 5e8, 0), f: c.id }); return; }
     if (!rate(c.msr || (c.msr = []), m.t === 'ms' ? 8 : 40)) return;
@@ -468,20 +465,20 @@ function onMessage(c, txt) {
   try { if (social(c, m)) return; } catch (e) { console.log('social error', e); }
   if (m.t === 's') {
     if (!rate(c.states, STATE_PER_SEC)) return;
-    c.x = num(m.x, -lim(c), lim(c), c.x); c.z = num(m.z, -lim(c), lim(c), c.z); c.ry = num(m.r, -10, 10, c.ry); c.hp = num(m.hp, 0, 1e9, c.hp); c.mh = num(m.mh, 1, 1e9, c.mh); c.mv = num(m.m, 0, 30, 0);
-    broadcast({ t: 's', id: c.id, x: +c.x.toFixed(2), z: +c.z.toFixed(2), r: +c.ry.toFixed(2), hp: Math.round(c.hp), mh: Math.round(c.mh), m: +c.mv.toFixed(1) }, c, c.room);
+    c.x = num(m.x, -lim(c), lim(c), c.x); c.z = num(m.z, -lim(c), lim(c), c.z); c.ry = num(m.r, -10, 10, c.ry); c.hp = num(m.hp, 0, 1e9, c.hp); c.mh = num(m.mh, 1, 1e9, c.mh); c.mv = num(m.m, 0, 30, 0); c.y = num(m.y, -5, 300, 0);
+    broadcast({ t: 's', id: c.id, y: +c.y.toFixed(1), x: +c.x.toFixed(2), z: +c.z.toFixed(2), r: +c.ry.toFixed(2), hp: Math.round(c.hp), mh: Math.round(c.mh), m: +c.mv.toFixed(1) }, c, c.room);
   } else if (m.t === 'a') {
     if (!rate(c.anims || (c.anims = []), 12)) return;
     broadcast({ t: 'a', id: c.id, k: String(m.k || '').slice(0, 12), d: num(m.d, 0.1, 3, 0.5), sk: String(m.sk || '').slice(0, 24), x: num(m.x, -lim(c), lim(c), 0), z: num(m.z, -lim(c), lim(c), 0) }, c, c.room);
   } else if (m.t === 'e') {
     c.look = small(m.look); c.eq = small(m.eq); c.cw = small(m.cw); c.lvl = num(m.lvl, 1, 150, c.lvl) | 0;
     broadcast({ t: 'e', id: c.id, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw }, c, c.room);
-  } else if (m.t === 'h') {                                       
-    const v = clients.get(m.to | 0); if (!v || !v.joined || v === c || v.room !== c.room) return;   
+  } else if (m.t === 'h') {                                       // attacker -> victim (damage before the victim's defence)
+    const v = clients.get(m.to | 0); if (!v || !v.joined || v === c || v.room !== c.room) return;   // PK works in every map room (the client checks safe zones / PK mode)
     if (!rate(c.hits, HITS_PER_SEC)) return;
-    if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   
+    if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   // Guild War: no friendly fire, guild members only
     send(v, { t: 'h', from: c.id, n: c.name, d: Math.round(num(m.d, 1, MAX_HIT, 1)), c: m.c ? 1 : 0 });
-  } else if (m.t === 'k') {                                       
+  } else if (m.t === 'k') {                                       // victim reports its own death
     if (c.deadAt && Date.now() - c.deadAt < 3000) return; c.deadAt = Date.now(); c.deaths++;
     const k = clients.get(m.by | 0); if (k && k !== c && k.joined) k.kills++;
     try { svKill(c, k); } catch (e) {}
