@@ -6,6 +6,7 @@ const MAX_HIT = 2000000, HITS_PER_SEC = 15, STATE_PER_SEC = 25, IDLE_MS = 45000,
 const clients = new Map(); let nextId = 1;
 
 const server = http.createServer(function (req, res) {
+  if (String(req.url || '').indexOf('/admin') === 0) { try { adHttp(req, res); } catch (e) { res.writeHead(500, { 'Content-Type': 'text/plain' }); res.end('admin error: ' + e.message); } return; }
   res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
 });
@@ -51,14 +52,14 @@ server.on('upgrade', function (req, sock) {
   sock.on('data', function (d) { parse(c, d); });
   sock.on('close', function () { drop(c); }); sock.on('error', function () { drop(c); });
 });
-function drop(c) { if (!c.open) return; try { if (c.joined && c.room === SV_ROOM) svDropLeave(c); } catch (e) {} c.open = false; clients.delete(c.id); try { socialDrop(c); } catch (e) {} if (c.joined) broadcast({ t: 'l', id: c.id }, c, c.room); }
+function drop(c) { if (!c.open) return; try { adSeen(c); } catch (e) {} try { if (c.joined && c.room === SV_ROOM) svDropLeave(c); } catch (e) {} c.open = false; clients.delete(c.id); try { socialDrop(c); } catch (e) {} if (c.joined) broadcast({ t: 'l', id: c.id }, c, c.room); }
 
 /* ---------- game messages ---------- */
 function num(v, lo, hi, d) { v = +v; return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; }
 function rate(arr, perSec) { const now = Date.now(); while (arr.length && now - arr[0] > 1000) arr.shift(); if (arr.length >= perSec) return false; arr.push(now); return true; }
 function pub(c) { return { id: c.id, name: c.name, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw, x: c.x, z: c.z, ry: c.ry, hp: c.hp, mh: c.mh, k: c.kills, d: c.deaths }; }
 const roomDead = new Map();   
-const roomLoot = new Map();   
+const roomLoot = new Map();  
 let lootSeq = 0; const LOOT_MS = 180000;
 function lootList(room) { const m = roomLoot.get(room), now = Date.now(), out = []; if (m) m.forEach(function (l, k) { if (now - l.at > LOOT_MS) m.delete(k); else out.push({ lid: l.lid, it: l.it, x: l.x, z: l.z }); }); return out; }
 function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)) }; }
@@ -406,10 +407,56 @@ function social(c, m) {
   if (t === 'gc') { if (rate(c.chat || (c.chat = []), 3)) { const o = { t: 'gc', n: c.name, msg: clean(m.msg, 120) }; guildOnline(mine).forEach(function (x) { send(x, o); }); } return true; }
   return false;
 }
+
+/* ---------- ADMIN: maintenance / reload everyone / drop rollback.  Set ADMIN_KEY on Render, then open  https://YOUR-SERVER/admin?key=YOUR_KEY ---------- */
+const ADMIN_KEY = String(process.env.ADMIN_KEY || ''), AD_FILE = path.join(process.env.DATA_DIR || __dirname, 'admin.json');
+const ad = { maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0 }, seen = new Map();
+try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.seq = o.seq | 0; } catch (e) {}
+if (process.env.MAINTENANCE === '1') ad.maint = true; else if (process.env.MAINTENANCE === '0') ad.maint = false;
+function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq })); } catch (e) {} }
+function adSeen(c) { if (c.uid && c.room) seen.set(c.uid, { n: c.name, room: c.room, t: Date.now() }); }
+function adSendRv(c) { const l = c.uid && ad.rv[c.uid]; if (l) l.forEach(function (r) { send(c, { t: 'rv', k: r.k, it: r.it, n: r.n }); }); }
+function adEsc(s) { return String(s).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); }
+function adRooms() { const r = {}; clients.forEach(function (c) { if (c.joined && c.open) (r[c.room] || (r[c.room] = [])).push(c); }); return r; }
+function adHttp(req, res) {
+  const u = new URL(req.url, 'http://x'), q = u.searchParams, T = { 'Content-Type': 'text/html; charset=utf-8' };
+  if (!ADMIN_KEY) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Admin is disabled. Set the ADMIN_KEY environment variable on the server.'); return; }
+  if (q.get('key') !== ADMIN_KEY) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('Wrong key.'); return; }
+  const K = encodeURIComponent(ADMIN_KEY), P = u.pathname.replace(/\/+$/, ''); let note = '';
+  if (P === '/admin/reload') { let n = 0; clients.forEach(function (c) { if (c.joined && c.open) { send(c, { t: 'reload' }); n++; } }); note = 'Reload sent to ' + n + ' players. (Only phones that already have the new script can react.)'; }
+  else if (P === '/admin/maint') {
+    ad.maint = q.get('on') === '1'; if (q.get('msg')) ad.msg = String(q.get('msg')).slice(0, 120); adSave();
+    if (ad.maint) { clients.forEach(function (c) { send(c, { t: 'maint', msg: ad.msg }); }); setTimeout(function () { clients.forEach(function (c) { try { c.sock.end(); } catch (e) {} }); }, 400); }
+    note = 'Maintenance is now ' + (ad.maint ? 'ON - everyone was kicked and nobody can join.' : 'OFF - players can join again.');
+  }
+  else if (P === '/admin/revoke') {
+    const item = String(q.get('item') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 60), n = Math.max(1, Math.min(1e9, parseInt(q.get('n'), 10) || 1)), room = String(q.get('room') || '').replace(/[^A-Za-z0-9_\-]/g, ''), uid = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64), mins = Math.max(1, Math.min(1440, parseInt(q.get('mins'), 10) || 180));
+    const tg = new Map();
+    if (uid) tg.set(uid, uid);
+    if (room) { clients.forEach(function (c) { if (c.joined && c.open && c.room === room && c.uid) tg.set(c.uid, c.name); }); seen.forEach(function (v, k) { if (v.room === room && Date.now() - v.t <= mins * 60000) tg.set(k, v.n); }); }
+    if (!item || !tg.size) note = 'Nothing done: need an item id and a room or uid with at least one player.';
+    else {
+      tg.forEach(function (nm, k) { const r = { k: 'r' + (++ad.seq), it: item, n: n }; (ad.rv[k] || (ad.rv[k] = [])).push(r); clients.forEach(function (c) { if (c.uid === k && c.joined && c.open) send(c, { t: 'rv', k: r.k, it: r.it, n: r.n }); }); });
+      adSave(); note = 'Rollback queued: remove up to ' + n + ' x ' + item + ' from ' + tg.size + ' players: ' + Array.from(tg.values()).join(', ') + '. It applies when each player is on the NEW script (now if online, otherwise next login).';
+    }
+  }
+  else if (P === '/admin/clear') { ad.rv = {}; adSave(); note = 'All pending rollbacks cleared.'; }
+  seen.forEach(function (v, k) { if (Date.now() - v.t > 864e5) seen.delete(k); });
+  const rooms = adRooms(); let pend = 0; Object.keys(ad.rv).forEach(function (k) { pend += ad.rv[k].length; });
+  let h = '<meta name=viewport content="width=device-width,initial-scale=1"><body style="font:15px sans-serif;background:#111;color:#eee;padding:12px;max-width:640px;margin:auto"><h2>RanCraft Admin</h2>';
+  if (note) h += '<p style="background:#234;padding:8px;border-radius:6px">' + adEsc(note) + '</p>';
+  h += '<p>Players online: <b>' + clients.size + '</b> &nbsp; Maintenance: <b>' + (ad.maint ? 'ON' : 'off') + '</b> &nbsp; Pending rollbacks: <b>' + pend + '</b></p>';
+  h += '<p><a style="color:#7cf" href="/admin/reload?key=' + K + '">[ Reload everyone ]</a><br><br>' + (ad.maint ? '<a style="color:#7f7" href="/admin/maint?on=0&key=' + K + '">[ Turn Maintenance OFF ]</a>' : '<a style="color:#f88" href="/admin/maint?on=1&key=' + K + '">[ Turn Maintenance ON (kicks everyone) ]</a>') + '<br><br><a style="color:#aaa" href="/admin?key=' + K + '">[ Refresh ]</a></p>';
+  h += '<h3>Rollback drops</h3><form action="/admin/revoke"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">Item id: <input name=item size=22 placeholder="e.g. white_angel_frag"><br>Remove up to: <input name=n size=8 value=1> of it (use 999999 for all)<br>Map / room id: <input name=room size=14 list=rl placeholder="e.g. plains"><datalist id=rl>' + Object.keys(rooms).map(function (r) { return '<option value="' + adEsc(r) + '">'; }).join('') + '</datalist><br>Also players seen there in last <input name=mins size=4 value=180> min<br>or one player uid: <input name=uid size=24><br><br><button>Queue rollback</button></form>';
+  h += '<h3>Who is where</h3>'; const rk = Object.keys(rooms).sort(function (a, b) { return rooms[b].length - rooms[a].length; });
+  rk.forEach(function (r) { h += '<p><b>' + adEsc(r) + '</b> (' + rooms[r].length + '): ' + rooms[r].map(function (c) { return adEsc(c.name) + ' Lv' + c.lvl + ' <small style="color:#888">' + adEsc(String(c.uid || '-').slice(-6)) + '</small>'; }).join(', ') + '</p>'; });
+  res.writeHead(200, T); res.end(h);
+}
 function onMessage(c, txt) {
   c.last = Date.now(); let m; try { m = JSON.parse(txt); } catch (e) { return; }
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
+  if (ad.maint && m.t === 'join' && !c.joined) { send(c, { t: 'maint', msg: ad.msg }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 300); return; }
   if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   // join a map room (or switch rooms when the player travels)
     let room = roomOf(m); const was = c.joined ? c.room : null;
     if (room === GW_ROOM) { const gu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (gwCanEnter(c, gu)) gw.part.set(gu, userGuild.get(gu)); else { send(c, { t: 'gwno', msg: !gw.on ? 'Guild War is not running right now.' : 'Only guild members can enter the Guild War.' }); if (was !== null) return; room = 'plains'; } }
@@ -427,8 +474,10 @@ function onMessage(c, txt) {
     broadcast({ t: 'j', p: pub(c) }, c, room);
     if (room === SV_ROOM) { const kk = svKey(c); if (!sv.part.has(kk)) sv.part.set(kk, { kills: 0, done: false, paid: false, vic: {} }); send(c, { t: 'svs', left: svLeft(), kills: sv.part.get(kk).kills, need: SV_NEED }); }
     try { send(c, { t: 'svi', on: sv.on ? 1 : 0, left: svLeft() }); if ((svPend.get(svKey(c)) | 0) > 0) send(c, { t: 'svpk' }); } catch (e) {}
+    try { adSeen(c); adSendRv(c); } catch (e) {}
     try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
+  if (m.t === 'rvok') { const l = c.uid && ad.rv[c.uid]; if (l) { ad.rv[c.uid] = l.filter(function (r) { return r.k !== String(m.k); }); if (!ad.rv[c.uid].length) delete ad.rv[c.uid]; adSave(); } return; }
   if (!c.joined) return;
   if (m.t === 'ld') {                                             // a dead player drops an item
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.ldr || (c.ldr = []), 0.5)) return;
