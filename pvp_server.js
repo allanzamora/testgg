@@ -77,6 +77,8 @@ const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || _
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
+/* ---- persistence: Firebase Realtime Database (REST) + local file fallback ----
+   env FIREBASE_DB_URL (default = the game's database), FIREBASE_SECRET (database secret, needed if your rules are not public for /moviex_guilds) */
 const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2', FB_PATH = '/moviex_guilds.json';
 let fbLoaded = false, saveTimer = null, fbDirty = false;
 function fbReq(method, body, cb, pth) {
@@ -302,6 +304,7 @@ function mkHandle(c, m) {
     if (x.uid === c.uid) { send(c, { t: 'mxbk', ok: 0, msg: 'You cannot buy your own item.' }); return true; }
     ad.sales.push({ b: c.name, bu: c.uid, s: x.sn, su: x.uid, p: x.p, cur: x.cur, it: String((x.it && (x.it.b || x.it.id)) || ''), t: Date.now() }); if (ad.sales.length > 300) ad.sales.shift(); adSave();
     market.delete(x.id); const e = mkEarn.get(x.uid) || { g: 0, d: 0 }; const net = x.p - Math.floor(x.p * MK_TAX_PCT / 100); e[x.cur] += net; mkEarn.set(x.uid, e); mkSave();
+    rcLog({ ty: 'market', a: c.name, au: c.uid || '', b: x.sn, bu: x.uid || '', it: adNm((x.it && (x.it.b || x.it.id)) || ''), p: x.p, cur: x.cur, net: net });
     if (x.cur === 'd' && net > 0) fbReq('POST', { u: x.uid, n: x.sn, a: net, ty: 'market', d: c.name, p: x.p, t: Date.now() }, function (err) { if (err) console.log('[diatrans] log failed: ' + err.message); }, '/diatrans.json');
     send(c, { t: 'mxbk', ok: 1, it: x.it, p: x.p, cur: x.cur, id: x.id, slot: x.slot, sn: x.sn });
     clients.forEach(function (o) { if (o.uid === x.uid && o.open && o.joined) send(o, { t: 'mxe', msg: c.name + ' bought your item for ' + x.p + (x.cur === 'd' ? ' diamonds' : ' gold') + ' (you get ' + net + ' after 10% tax). Collect it at the Market Place.' }); });
@@ -426,6 +429,23 @@ fbReq('GET', undefined, function (e, d) { if (!e && d) { Object.keys(d).forEach(
 function adSeen(c) { if (c.uid && c.room) seen.set(c.uid, { n: c.name, room: c.room, t: Date.now() }); }
 function adSendRv(c) { const l = c.uid && ad.rv[c.uid]; if (l) l.forEach(function (r) { send(c, { t: 'rv', k: r.k, it: r.it, n: r.n }); }); }
 let adNames = {}; try { adNames = JSON.parse(fs.readFileSync(path.join(__dirname, 'item_names.json'), 'utf8')); } catch (e) {}
+/* ---- RECORD OF TRADES (rec_trans.html): the server watches the relayed trade messages; when BOTH sides send their final confirm (k:2) it logs what each side offered ---- */
+function rcItems(l) { return (Array.isArray(l) ? l : []).slice(0, 30).map(function (w) { if (!w) return ''; if (w.k === 'g') { const d = w.d || {}; return adNm(d.b) + ' (gear' + (d.lv ? ' +' + (d.lv | 0) : '') + ')'; } return adNm(w.id) + ' x' + (w.n | 0); }).filter(Boolean); }
+function rcLog(rec) { rec.t = Date.now(); fbReq('POST', rec, function (err) { if (err) console.log('[rectrans] log failed: ' + err.message); }, '/rectrans.json'); }
+function rcTrade(c, o, t, p) {
+  if (t === 'tq' || t === 'tx' || t === 'tn') { c.rcK = o.rcK = c.rcO = o.rcO = null; return; }
+  if (t === 'ta') { c.rcK = o.rcK = null; return; }
+  if (t === 'to') { c.rcO = { to: o.id, g: Math.max(0, Math.min(1e12, +p.g || 0)), it: rcItems(p.it), v: p.v | 0 }; c.rcK = o.rcK = null; return; }
+  if (t === 'tc' && p.k === 2) {
+    c.rcK = { to: o.id, mv: p.mv, tv: p.tv };
+    if (o.rcK && o.rcK.to === c.id && c.rcO && o.rcO && c.rcO.to === o.id && o.rcO.to === c.id) {
+      const a = c.rcO, b = o.rcO; c.rcK = o.rcK = null;
+      if (!a.g && !a.it.length && !b.g && !b.it.length) return;
+      rcLog({ ty: 'trade', a: c.name, au: c.uid || '', b: o.name, bu: o.uid || '', ag: a.g, ai: a.it, bg: b.g, bi: b.it });
+      c.rcO = o.rcO = null;
+    }
+  }
+}
 function adNm(id) { id = String(id || ''); return adNames[id] || adNames[id.split('~')[0]] || id; }
 function adSave2(o) { try { const s = String(o.save || ''); return JSON.parse(s.indexOf('AC1.') === 0 ? s.slice(s.indexOf('.', 4) + 1) : s); } catch (e) { return null; } }
 /* read-only view of ONE player's cloud save (the save itself is plain JSON behind a signature) */
@@ -499,6 +519,8 @@ function adHttp(req, res) {
   h += '<form action="/admin/find" style="margin:8px 0"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">View an account - player name: <input name=name size=14> <button>Find</button></form><form action="/admin/view"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">or account id: <input name=uid size=22> <button>View</button></form>';
   h += '<p>Market Place: <b>' + (ad.mkOff ? 'CLOSED' : 'open') + '</b> ' + (ad.mkOff ? '<a style="color:#7f7" href="/admin/mk?off=0&key=' + K + '">[ Open market ]</a>' : '<a style="color:#f88" href="/admin/mk?off=1&key=' + K + '">[ Close market ]</a>') + '</p>';
   { const pair = {}; ad.sales.forEach(function (x) { const k = x.bu + '>' + x.su; pair[k] = (pair[k] || 0) + 1; });
+    { let rows = ''; mkEarn.forEach(function (e, u) { if ((e.g | 0) > 0 || (e.d | 0) > 0) rows += '<tr style="border-top:1px solid #333"><td>' + adEsc(u.slice(0, 10)) + '…</td><td>' + (e.g | 0) + ' gold</td><td>' + (e.d | 0) + ' 💎</td><td><a style="color:#f88" href="/admin/mkvoid?uid=' + encodeURIComponent(u) + '&key=' + K + '">[void]</a> <a style="color:#7cf" href="/admin/view?uid=' + encodeURIComponent(u) + '&key=' + K + '">[view]</a></td></tr>'; });
+      h += '<h3>Uncollected market earnings</h3><p style="color:#888;font-size:12px">Money sellers have not collected yet. [void] removes that player\'s listings and this money (only do it for cheaters).</p>' + (rows ? '<table style="width:100%;font-size:13px">' + rows + '</table>' : '<p>None.</p>'); }
     h += '<h3>Recent market sales</h3><p style="color:#888;font-size:12px">Buying is only checked on the player\'s phone, so a hacked phone can buy for free while the seller (usually a second account) collects real gold/diamonds. Red = same buyer to same seller 3+ times. [void] removes that seller\'s listings and uncollected earnings.</p><table style="width:100%;border-collapse:collapse;font-size:12px">';
     ad.sales.slice(-40).reverse().forEach(function (x) { const sus = pair[x.bu + '>' + x.su] >= 3; h += '<tr style="border-top:1px solid #333;' + (sus ? 'color:#f88' : '') + '"><td>' + adEsc(x.b) + ' &rarr; seller ' + adEsc(x.s) + '<br><small style="color:#666">' + adEsc(String(x.bu).slice(-8)) + ' &rarr; ' + adEsc(String(x.su).slice(-8)) + '</small></td><td>' + (x.p | 0).toLocaleString('en-US') + (x.cur === 'd' ? ' 💎' : ' G') + '<br><small>' + adEsc(x.it) + '</small></td><td><a style="color:#fa4" href="/admin/mkvoid?uid=' + encodeURIComponent(x.su) + '&key=' + K + '">[void seller]</a></td></tr>'; });
     h += '</table>'; }
@@ -568,6 +590,7 @@ function onMessage(c, txt) {
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.trr || (c.trr = []), 14)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     let p = {}; try { const j = JSON.stringify(m.p || {}); if (j.length < 8000) p = m.p || {}; } catch (e) {}
+    try { rcTrade(c, o, m.t, p); } catch (e) { console.log('[rectrans] ' + e.message); }
     send(o, { t: m.t, from: c.id, fn: c.name, p: p }); return;
   }
   if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); broadcast({ t: 'mk', s: id, rt: rt, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [] }, c, c.room); return; }
