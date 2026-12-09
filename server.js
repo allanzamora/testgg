@@ -77,7 +77,6 @@ const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || _
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
-
 const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2', FB_PATH = '/moviex_guilds.json';
 let fbLoaded = false, saveTimer = null, fbDirty = false;
 function fbReq(method, body, cb, pth) {
@@ -426,6 +425,32 @@ function adUnban(uid) { delete ad.bans[uid]; adSave(); fbReq('DELETE', undefined
 fbReq('GET', undefined, function (e, d) { if (!e && d) { Object.keys(d).forEach(function (k) { if (d[k] && !ad.bans[k]) ad.bans[k] = d[k]; }); adSave(); } }, '/bans.json');
 function adSeen(c) { if (c.uid && c.room) seen.set(c.uid, { n: c.name, room: c.room, t: Date.now() }); }
 function adSendRv(c) { const l = c.uid && ad.rv[c.uid]; if (l) l.forEach(function (r) { send(c, { t: 'rv', k: r.k, it: r.it, n: r.n }); }); }
+let adNames = {}; try { adNames = JSON.parse(fs.readFileSync(path.join(__dirname, 'item_names.json'), 'utf8')); } catch (e) {}
+function adNm(id) { id = String(id || ''); return adNames[id] || adNames[id.split('~')[0]] || id; }
+function adSave2(o) { try { const s = String(o.save || ''); return JSON.parse(s.indexOf('AC1.') === 0 ? s.slice(s.indexOf('.', 4) + 1) : s); } catch (e) { return null; } }
+/* read-only view of ONE player's cloud save (the save itself is plain JSON behind a signature) */
+function adView(uid, K, cb) {
+  fbReq('GET', undefined, function (err, u) {
+    if (err) return cb('<p style="color:#f99">Could not read the account: ' + adEsc(err.message) + '</p>');
+    if (!u) return cb('<p style="color:#f99">No cloud save found for that id.</p>');
+    const s = adSave2(u); if (!s) return cb('<p style="color:#f99">The save could not be read.</p>');
+    const num = function (n) { return Math.round(+n || 0).toLocaleString('en-US'); }, list = function (arr) { return arr.length ? arr.join(', ') : '-'; };
+    let h = '<h3>' + adEsc(u.name || s.name || '?') + ' <small style="color:#888">Lv ' + num(s.lvl) + '</small>' + (ad.bans[uid] ? ' <span style="color:#f88">BANNED</span>' : '') + '</h3>';
+    h += '<p>Account id: <small>' + adEsc(uid) + '</small><br>Email: <b>' + adEsc(u.email || '-') + '</b><br>Last cloud save: ' + (u.ts ? new Date(+u.ts).toLocaleString() : '-') + '<br>Anti-cheat strikes in save: <b>' + num(s.ac) + '</b> &nbsp; Rebirths: ' + num(s.reb) + ' &nbsp; Kills: ' + num(typeof s.kills === 'object' ? Object.values(s.kills || {}).reduce(function (a, b) { return a + (b | 0); }, 0) : s.kills) + '</p>';
+    h += '<p style="font-size:17px">💰 <b>' + num(s.gold) + '</b> gold &nbsp; 💎 <b style="color:#5fe3ff">' + num(s.diamonds) + '</b> diamonds</p>';
+    h += '<p><a style="color:#f88" onclick="return confirm(\'Ban this account?\')" href="/admin/ban?uid=' + encodeURIComponent(uid) + '&n=' + encodeURIComponent(u.name || '') + '&why=cheating&key=' + K + '">[BAN this account]</a> &nbsp; <a style="color:#7cf" href="/admin/save?uid=' + encodeURIComponent(uid) + '&key=' + K + '">[raw save JSON]</a></p>';
+    const eq = s.equip || {}; h += '<h4>Wearing</h4><p>' + list(Object.keys(eq).filter(function (k) { return eq[k]; }).map(function (k) { return '<b>' + adEsc(k) + '</b>: ' + adEsc(adNm(eq[k])); })) + '</p>';
+    const cw = s.costumeWorn || {}; h += '<h4>Costumes worn</h4><p>' + list(Object.keys(cw).map(function (k) { return adEsc(adNm(cw[k])); })) + '</p>';
+    const cs = s.costumes || []; h += '<h4>Costumes owned (' + cs.length + ')</h4><p>' + list(cs.map(function (c) { return adEsc(adNm(c)); })) + '</p>';
+    const pets = Object.keys(s.pets || {}); h += '<h4>Pets (' + pets.length + ')</h4><p>' + list(pets.map(function (p) { return adEsc(adNm(p)) + ' L' + ((s.pets[p] || {}).lvl | 0); })) + '</p>';
+    const own = s.owned || [], cnt = {}; own.forEach(function (x) { const b = String(x).split('~')[0]; cnt[b] = (cnt[b] || 0) + 1; });
+    h += '<h4>Bag items (' + own.length + ')</h4><p>' + list(Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; }).map(function (b) { return adEsc(adNm(b)) + ' x' + cnt[b]; })) + '</p>';
+    const inv = s.inv || {}; h += '<h4>Potions / materials</h4><p>' + list(Object.keys(inv).filter(function (k) { return inv[k]; }).map(function (k) { return adEsc(adNm(k)) + ' x' + num(inv[k]); })) + '</p>';
+    const mounts = s.mounts || []; h += '<h4>Mounts</h4><p>' + list((Array.isArray(mounts) ? mounts : Object.keys(mounts)).map(function (m) { return adEsc(adNm(m)); })) + '</p>';
+    const codes = s.codes || []; h += '<h4>Redeem codes used (' + (Array.isArray(codes) ? codes.length : Object.keys(codes).length) + ')</h4><p>' + adEsc(list(Array.isArray(codes) ? codes : Object.keys(codes))) + '</p>';
+    cb(h);
+  }, '/users/' + uid + '.json');
+}
 function adEsc(s) { return String(s).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); }
 function adRooms() { const r = {}; clients.forEach(function (c) { if (c.joined && c.open) (r[c.room] || (r[c.room] = [])).push(c); }); return r; }
 function adHttp(req, res) {
@@ -452,6 +477,13 @@ function adHttp(req, res) {
   }
   else if (P === '/admin/ban') { const bu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (bu) { adBan(bu, q.get('n'), q.get('why')); note = 'BANNED ' + (q.get('n') || bu) + '. They are kicked now and cannot log in or play again.'; } else note = 'Nothing done: need the account id (uid).'; }
   else if (P === '/admin/unban') { const bu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (bu) { adUnban(bu); note = 'Unbanned ' + bu + '.'; } }
+  else if (P === '/admin/save') { const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); fbReq('GET', undefined, function (e, u) { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); const s = u && adSave2(u); res.end(JSON.stringify(e ? { error: e.message } : s ? { name: u.name, email: u.email, save: s } : { error: 'not found' }, null, 1)); }, '/users/' + vu + '.json'); return; }
+  else if (P === '/admin/view' || P === '/admin/find') {
+    const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64), nm = String(q.get('name') || '').trim().toLowerCase();
+    const shell = function (inner) { res.writeHead(200, T); res.end('<meta name=viewport content="width=device-width,initial-scale=1"><body style="font:15px sans-serif;background:#111;color:#eee;padding:12px;max-width:640px;margin:auto"><p><a style="color:#7cf" href="/admin?key=' + K + '">&larr; Admin</a></p>' + inner + '</body>'); };
+    if (vu) return adView(vu, K, shell);
+    return fbReq('GET', undefined, function (e, bd) { if (e || !bd) return shell('<p style="color:#f99">Could not read the board.</p>'); const hit = Object.keys(bd).filter(function (k) { return String((bd[k] || {}).n || '').toLowerCase().indexOf(nm) >= 0; }).slice(0, 30); shell('<h3>Players matching "' + adEsc(nm) + '"</h3>' + (hit.length ? hit.map(function (k) { return '<p>' + adEsc(bd[k].n) + ' Lv' + (bd[k].l | 0) + ' 💎' + (bd[k].d | 0).toLocaleString('en-US') + ' <a style="color:#7cf" href="/admin/view?uid=' + encodeURIComponent(k) + '&key=' + K + '">[view account]</a></p>'; }).join('') : '<p>No player found. (Only players who opened the new game version appear on the board.)</p>')); }, '/board.json');
+  }
   else if (P === '/admin/mk') { ad.mkOff = q.get('off') === '1'; adSave(); note = 'Market Place is now ' + (ad.mkOff ? 'CLOSED (nobody can list or buy; collecting earnings still works).' : 'OPEN.'); }
   else if (P === '/admin/mkvoid') { const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); note = vu ? 'Market purge for ' + vu + ': ' + adMkPurge(vu) + '.' : 'Need a uid.'; }
   else if (P === '/admin/clear') { ad.rv = {}; adSave(); note = 'All pending rollbacks cleared.'; }
@@ -464,6 +496,7 @@ function adHttp(req, res) {
   h += '<h3>Rollback drops</h3><form action="/admin/revoke"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">Item id: <input name=item size=22 placeholder="e.g. white_angel_frag"><br>Remove up to: <input name=n size=8 value=1> of it (use 999999 for all)<br>Map / room id: <input name=room size=14 list=rl placeholder="e.g. plains"><datalist id=rl>' + Object.keys(rooms).map(function (r) { return '<option value="' + adEsc(r) + '">'; }).join('') + '</datalist><br>Also players seen there in last <input name=mins size=4 value=180> min<br>or one player uid: <input name=uid size=24><br><br><button>Queue rollback</button></form>';
   h += '<h3>Who is where</h3>'; const rk = Object.keys(rooms).sort(function (a, b) { return rooms[b].length - rooms[a].length; });
   rk.forEach(function (r) { h += '<p><b>' + adEsc(r) + '</b> (' + rooms[r].length + '): ' + rooms[r].map(function (c) { return adEsc(c.name) + ' Lv' + c.lvl + ' <small style="color:#888">' + adEsc(String(c.uid || '-').slice(-6)) + '</small>'; }).join(', ') + '</p>'; });
+  h += '<form action="/admin/find" style="margin:8px 0"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">View an account - player name: <input name=name size=14> <button>Find</button></form><form action="/admin/view"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">or account id: <input name=uid size=22> <button>View</button></form>';
   h += '<p>Market Place: <b>' + (ad.mkOff ? 'CLOSED' : 'open') + '</b> ' + (ad.mkOff ? '<a style="color:#7f7" href="/admin/mk?off=0&key=' + K + '">[ Open market ]</a>' : '<a style="color:#f88" href="/admin/mk?off=1&key=' + K + '">[ Close market ]</a>') + '</p>';
   { const pair = {}; ad.sales.forEach(function (x) { const k = x.bu + '>' + x.su; pair[k] = (pair[k] || 0) + 1; });
     h += '<h3>Recent market sales</h3><p style="color:#888;font-size:12px">Buying is only checked on the player\'s phone, so a hacked phone can buy for free while the seller (usually a second account) collects real gold/diamonds. Red = same buyer to same seller 3+ times. [void] removes that seller\'s listings and uncollected earnings.</p><table style="width:100%;border-collapse:collapse;font-size:12px">';
@@ -482,7 +515,7 @@ function adBoard(cb, K) {
       const logged = {}; if (!e2 && tr) Object.keys(tr).forEach(function (k) { const x = tr[k]; if (x && x.u) logged[x.u] = (logged[x.u] || 0) + (x.a | 0); });
       const rows = Object.keys(board).map(function (k) { const b = board[k] || {}; return { u: k, n: b.n || '?', l: b.l | 0, d: b.d | 0, lg: logged[k] || 0 }; }).sort(function (a, b) { return b.d - a.d; }).slice(0, 20);
       let h = '<h3>Richest accounts (Diamond Top)</h3><p style="color:#888;font-size:12px">Logged = diamonds the transaction log can explain (only since logging began). Big difference = look closer.</p><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#9ab"><td>Player</td><td>Lv</td><td>Diamonds</td><td>Logged</td><td></td></tr>';
-      rows.forEach(function (r) { h += '<tr style="border-top:1px solid #333"><td>' + adEsc(r.n) + '<br><small style="color:#666">' + adEsc(r.u) + '</small></td><td>' + r.l + '</td><td style="color:#5fe3ff">' + r.d.toLocaleString('en-US') + '</td><td>' + r.lg.toLocaleString('en-US') + '</td><td>' + (ad.bans[r.u] ? '<span style="color:#f88">banned</span>' : '<a style="color:#f88" onclick="return confirm(\'Ban ' + adEsc(r.n).replace(/'/g, '') + '?\')" href="/admin/ban?uid=' + encodeURIComponent(r.u) + '&n=' + encodeURIComponent(r.n) + '&why=cheating&key=' + K + '">[BAN]</a>') + '</td></tr>'; });
+      rows.forEach(function (r) { h += '<tr style="border-top:1px solid #333"><td>' + adEsc(r.n) + '<br><small style="color:#666">' + adEsc(r.u) + '</small></td><td>' + r.l + '</td><td style="color:#5fe3ff">' + r.d.toLocaleString('en-US') + '</td><td>' + r.lg.toLocaleString('en-US') + '</td><td><a style="color:#7cf" href="/admin/view?uid=' + encodeURIComponent(r.u) + '&key=' + K + '">[view]</a> ' + (ad.bans[r.u] ? '<span style="color:#f88">banned</span>' : '<a style="color:#f88" onclick="return confirm(\'Ban ' + adEsc(r.n).replace(/'/g, '') + '?\')" href="/admin/ban?uid=' + encodeURIComponent(r.u) + '&n=' + encodeURIComponent(r.n) + '&why=cheating&key=' + K + '">[BAN]</a>') + '</td></tr>'; });
       cb(h + '</table>');
     }, '/diatrans.json');
   }, '/board.json');
