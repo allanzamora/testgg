@@ -77,12 +77,11 @@ const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || _
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
-/* ---- persistence: Firebase Realtime Database (REST) + local file fallback ----
-   env FIREBASE_DB_URL (default = the game's database), FIREBASE_SECRET (database secret, needed if your rules are not public for /moviex_guilds) */
+
 const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2', FB_PATH = '/moviex_guilds.json';
 let fbLoaded = false, saveTimer = null, fbDirty = false;
 function fbReq(method, body, cb, pth) {
-  let u; try { u = new URL(FB_URL + (pth || FB_PATH) + (FB_SECRET ? '?auth=' + encodeURIComponent(FB_SECRET) : '')); } catch (e) { return cb(e); }
+  let u; try { u = new URL(FB_URL + (pth || FB_PATH) + (FB_SECRET ? ((pth || '').indexOf('?') >= 0 ? '&' : '?') + 'auth=' + encodeURIComponent(FB_SECRET) : '')); } catch (e) { return cb(e); }
   const mod = u.protocol === 'http:' ? http : require('https'), data = body === undefined ? null : JSON.stringify(body);
   const rq = mod.request(u, { method: method, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}, timeout: 10000 }, function (rs) {
     let buf = ''; rs.on('data', function (d) { buf += d; }); rs.on('end', function () { if (rs.statusCode >= 200 && rs.statusCode < 300) { try { cb(null, buf ? JSON.parse(buf) : null); } catch (e) { cb(e); } } else cb(new Error('HTTP ' + rs.statusCode + ' ' + buf.slice(0, 120))); });
@@ -302,12 +301,19 @@ function mkHandle(c, m) {
     const x = market.get(String(m.id));
     if (!x) { send(c, { t: 'mxbk', ok: 0, msg: 'That item was already sold or removed.' }); return true; }
     if (x.uid === c.uid) { send(c, { t: 'mxbk', ok: 0, msg: 'You cannot buy your own item.' }); return true; }
+    if (x.lk && Date.now() - x.lk < 15000) { send(c, { t: 'mxbk', ok: 0, msg: 'Someone is buying that right now.' }); return true; }
+    x.lk = Date.now();
+    audGate(c, x.p, x.cur, function (why) {
+      x.lk = 0; if (why) { send(c, { t: 'mxbk', ok: 0, msg: why }); return; }
+      if (market.get(x.id) !== x) { send(c, { t: 'mxbk', ok: 0, msg: 'That item was already sold or removed.' }); return; }
+      (ad.pend[c.uid] = ad.pend[c.uid] || []).push({ cur: x.cur, p: x.p, t: Date.now() });
     ad.sales.push({ b: c.name, bu: c.uid, s: x.sn, su: x.uid, p: x.p, cur: x.cur, it: String((x.it && (x.it.b || x.it.id)) || ''), t: Date.now() }); if (ad.sales.length > 300) ad.sales.shift(); adSave();
     market.delete(x.id); const e = mkEarn.get(x.uid) || { g: 0, d: 0 }; const net = x.p - Math.floor(x.p * MK_TAX_PCT / 100); e[x.cur] += net; mkEarn.set(x.uid, e); mkSave();
     rcLog({ ty: 'market', a: c.name, au: c.uid || '', b: x.sn, bu: x.uid || '', it: adNm((x.it && (x.it.b || x.it.id)) || ''), p: x.p, cur: x.cur, net: net });
     if (x.cur === 'd' && net > 0) fbReq('POST', { u: x.uid, n: x.sn, a: net, ty: 'market', d: c.name, p: x.p, t: Date.now() }, function (err) { if (err) console.log('[diatrans] log failed: ' + err.message); }, '/diatrans.json');
     send(c, { t: 'mxbk', ok: 1, it: x.it, p: x.p, cur: x.cur, id: x.id, slot: x.slot, sn: x.sn });
     clients.forEach(function (o) { if (o.uid === x.uid && o.open && o.joined) send(o, { t: 'mxe', msg: c.name + ' bought your item for ' + x.p + (x.cur === 'd' ? ' diamonds' : ' gold') + ' (you get ' + net + ' after 10% tax). Collect it at the Market Place.' }); });
+    });
     return true;
   }
   if (t === 'mxc') {
@@ -315,7 +321,7 @@ function mkHandle(c, m) {
     market.delete(x.id); mkSave(); send(c, { t: 'mxcx', ok: 1, it: x.it, id: x.id }); return true;
   }
   if (t === 'mxm') { mkMine(c); return true; }
-  if (t === 'mxe') { const e = mkEarn.get(c.uid); if (!e || (!e.g && !e.d)) { send(c, { t: 'mxcl', g: 0, d: 0 }); return true; } const g = e.g, d = e.d; e.g = 0; e.d = 0; mkSave(); send(c, { t: 'mxcl', g: g, d: d }); return true; }
+  if (t === 'mxe') { const e = mkEarn.get(c.uid); if (!e || (!e.g && !e.d)) { send(c, { t: 'mxcl', g: 0, d: 0 }); return true; } const g = e.g, d = e.d; e.g = 0; e.d = 0; ad.gain[c.uid] = (ad.gain[c.uid] | 0) + (d | 0); mkSave(); send(c, { t: 'mxcl', g: g, d: d }); return true; }
   return false;
 }
 function social(c, m) {
@@ -415,10 +421,10 @@ function social(c, m) {
 
 /* ---------- ADMIN: maintenance / reload everyone / drop rollback.  Set ADMIN_KEY on Render, then open  https://YOUR-SERVER/admin?key=YOUR_KEY ---------- */
 const ADMIN_KEY = String(process.env.ADMIN_KEY || ''), AD_FILE = path.join(process.env.DATA_DIR || __dirname, 'admin.json');
-const ad = { maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0, bans: {}, sales: [], mkOff: false }, seen = new Map();
-try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.seq = o.seq | 0; ad.bans = o.bans || {}; ad.sales = o.sales || []; ad.mkOff = !!o.mkOff; } catch (e) {}
+const ad = { maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0, bans: {}, sales: [], mkOff: false, aud: {}, gain: {}, flags: {}, auto: false, pend: {}, audT: {} }, seen = new Map();
+try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.seq = o.seq | 0; ad.bans = o.bans || {}; ad.sales = o.sales || []; ad.mkOff = !!o.mkOff; ad.aud = o.aud || {}; ad.gain = o.gain || {}; ad.flags = o.flags || {}; ad.auto = !!o.auto; } catch (e) {}
 if (process.env.MAINTENANCE === '1') ad.maint = true; else if (process.env.MAINTENANCE === '0') ad.maint = false;
-function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq, bans: ad.bans, sales: ad.sales, mkOff: ad.mkOff })); } catch (e) {} }
+function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq, bans: ad.bans, sales: ad.sales, mkOff: ad.mkOff, aud: ad.aud, gain: ad.gain, flags: ad.flags, auto: ad.auto })); } catch (e) {} }
 /* ---- BANS: kept in admin.json AND in Firebase  bans/{uid}  (so they survive a server restart and the game itself can refuse a banned account at login) ---- */
 function adBanMsg(b) { return 'This account has been banned.' + (b && b.why ? ' Reason: ' + b.why : '') + ' If you think this is a mistake, contact the game admin.'; }
 function adBanKick(uid) { clients.forEach(function (c) { if (c.uid === uid) { send(c, { t: 'ban', msg: adBanMsg(ad.bans[uid]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); } }); }
@@ -446,6 +452,101 @@ function rcTrade(c, o, t, p) {
     }
   }
 }
+/* =====================================================================================
+   ACCOUNT AUDIT + BACKUPS + VERIFIED ACCOUNT ID
+   The game keeps the account on the player's phone, so a hacked phone can write ANY save to Firebase. The server therefore:
+   - checks the Firebase login token the game sends (needs env FIREBASE_API_KEY) so nobody can pretend to be another account,
+   - audits each online account's cloud save every few minutes: diamonds may only grow by what the server / log can explain, new costumes must be paid for, no giant item or gold jumps,
+   - keeps the last 3 CLEAN saves in Firebase  backups/{uid}/s0..s2  (needs FIREBASE_SECRET) and lets the admin restore one,
+   - lets the Market Place buy only up to the audited balance.
+   ===================================================================================== */
+const FB_API_KEY = process.env.FIREBASE_API_KEY || '', FB_AUTH_URL = process.env.FB_AUTH_URL || 'https://identitytoolkit.googleapis.com';
+const AUD_EVERY = 5 * 60 * 1000, AUD_CLIENT_CAP = 3000, AUD_SLACK = 30;
+let adRules = { costumePrice: {} }; try { adRules = JSON.parse(fs.readFileSync(path.join(__dirname, 'item_rules.json'), 'utf8')); } catch (e) {}
+function fbVerifyTok(tok, cb) {
+  let u; try { u = new URL(FB_AUTH_URL + '/v1/accounts:lookup?key=' + encodeURIComponent(FB_API_KEY)); } catch (e) { return cb(e); }
+  const mod = u.protocol === 'http:' ? http : require('https'), data = JSON.stringify({ idToken: String(tok).slice(0, 4000) });
+  const rq = mod.request(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }, timeout: 8000 }, function (rs) {
+    let b = ''; rs.on('data', function (d) { b += d; }); rs.on('end', function () { try { const j = JSON.parse(b), id = j.users && j.users[0] && j.users[0].localId; id ? cb(null, String(id)) : cb(new Error('bad token')); } catch (e) { cb(e); } });
+  });
+  rq.on('error', cb); rq.on('timeout', function () { rq.destroy(new Error('timeout')); }); rq.write(data); rq.end();
+}
+function audSnap(s, ts) { const inv = {}; if (s.inv && typeof s.inv === 'object') Object.keys(s.inv).slice(0, 400).forEach(function (k) { inv[k] = s.inv[k] | 0; });
+  return { d: Math.max(0, s.diamonds | 0), g: Math.max(0, Math.round(+s.gold || 0)), c: Array.isArray(s.costumes) ? s.costumes.map(String).slice(0, 200) : [], own: Array.isArray(s.owned) ? s.owned.length : 0, inv: inv, ts: ts || 0, t: Date.now() }; }
+function audGet(uid, cb) { fbReq('GET', undefined, function (err, o) { if (err) return cb(err); if (!o || !o.save) return cb(null, null); const s = adSave2(o); cb(null, s ? { raw: o, s: s } : null); }, '/users/' + uid + '.json'); }
+function audGains(uid, since, cb) {            // diamonds the GAME logged for this account (redeem / achievements / boss drop / gift). Client-written, so capped.
+  fbReq('GET', undefined, function (err, tr) { if (err) return cb(err); let sum = 0; Object.keys(tr || {}).forEach(function (k) { const x = tr[k]; if (x && x.ty !== 'market' && (x.t | 0) >= since - 120000) sum += Math.max(0, x.a | 0); }); cb(null, Math.min(sum, AUD_CLIENT_CAP)); }, '/diatrans.json?orderBy=' + encodeURIComponent('"u"') + '&equalTo=' + encodeURIComponent('"' + uid + '"'));
+}
+function audBackup(uid, raw, snap) {
+  const a = ad.aud[uid]; if (!a) return; a.slots = a.slots || []; const i = (a.bi | 0) % 3; a.bi = (a.bi | 0) + 1; a.bt = Date.now();
+  a.slots = a.slots.filter(function (x) { return x.i !== i; }); a.slots.push({ i: i, t: Date.now(), d: snap.d, g: snap.g }); adSave();
+  fbReq('PUT', { save: raw.save, ts: raw.ts || 0, d: snap.d, g: snap.g, t: Date.now() }, function (e) { if (e) console.log('[audit] backup failed: ' + e.message); }, '/backups/' + uid + '/s' + i + '.json');
+}
+/* result: cb(err, {none} | {cur, upperD, flags, clean}) */
+function audCheck(uid, cb) {
+  audGet(uid, function (err, r) {
+    if (err) return cb(err); if (!r) return cb(null, { none: true });
+    const cur = audSnap(r.s, +r.raw.ts || 0); let a = ad.aud[uid];
+    if (!a) { ad.aud[uid] = { good: cur, bi: 0, slots: [], n: String(r.raw.name || '').slice(0, 20) }; audBackup(uid, r.raw, cur); return cb(null, { cur: cur, upperD: cur.d, flags: [], clean: true }); }
+    audGains(uid, a.good.t, function (e2, gain) {
+      if (e2) return cb(e2);
+      const base = a.good, explained = (ad.gain[uid] | 0) + gain, upperD = base.d + explained + AUD_SLACK, flags = [];
+      if (cur.d > upperD) flags.push('Diamonds ' + base.d + ' → ' + cur.d + ' (+' + (cur.d - base.d) + ', only +' + explained + ' explained)');
+      const nc = cur.c.filter(function (x) { return base.c.indexOf(x) < 0; });
+      if (nc.length) { let cost = 0; nc.forEach(function (x) { cost += (adRules.costumePrice && adRules.costumePrice[x]) | 0; }); const paid = Math.max(0, base.d + explained - cur.d); if (cost - paid > 300) flags.push(nc.length + ' new costume(s) not paid for: ' + nc.slice(0, 6).map(adNm).join(', ')); else if (nc.length >= 6) flags.push(nc.length + ' new costumes at once'); }
+      if (cur.own - base.own > 80) flags.push('Gear count +' + (cur.own - base.own));
+      Object.keys(cur.inv).forEach(function (k) { if (cur.inv[k] - (base.inv[k] | 0) > 3000) flags.push(adNm(k) + ' +' + (cur.inv[k] - (base.inv[k] | 0))); });
+      if (cur.g > base.g * 20 + 2e7) flags.push('Gold ' + base.g + ' → ' + cur.g);
+      a.n = String(r.raw.name || a.n || '').slice(0, 20);
+      if (flags.length) {
+        if (!ad.flags[uid]) { fbReq('PUT', { save: r.raw.save, ts: r.raw.ts || 0, t: Date.now() }, function () {}, '/backups/' + uid + '/bad.json'); }
+        ad.flags[uid] = { t: Date.now(), n: a.n, why: flags.slice(0, 8), d: cur.d, g: cur.g }; adSave(); console.log('[audit] FLAG ' + uid + ' ' + flags.join(' | '));
+        if (ad.auto && !ad.bans[uid]) audRestore(uid, function (er, msg) { console.log('[audit] auto restore ' + uid + ': ' + (er ? er.message : msg)); });
+        return cb(null, { cur: cur, upperD: upperD, flags: flags, clean: false });
+      }
+      a.good = cur; ad.gain[uid] = 0; delete ad.flags[uid];
+      if (!a.bt || Date.now() - a.bt > 10 * 60 * 1000) audBackup(uid, r.raw, cur); else adSave();
+      cb(null, { cur: cur, upperD: cur.d + AUD_SLACK, flags: [], clean: true });
+    });
+  });
+}
+function audRestore(uid, cb) {
+  const a = ad.aud[uid], sl = a && a.slots && a.slots.slice().sort(function (x, y) { return y.t - x.t; })[0]; if (!sl) return cb(new Error('no clean backup yet for this account'));
+  fbReq('GET', undefined, function (e1, b) {
+    if (e1 || !b || !b.save) return cb(e1 || new Error('backup empty'));
+    fbReq('GET', undefined, function (e2, u) {
+      if (e2) return cb(e2); u = u || {};
+      fbReq('PUT', { save: b.save, ts: Date.now(), sid: 'admin', name: u.name || a.n || '', lvl: u.lvl | 0, email: u.email || '' }, function (e3) {
+        if (e3) return cb(e3);
+        const s2 = adSave2({ save: b.save }); if (s2) a.good = audSnap(s2, 0); ad.gain[uid] = 0; delete ad.flags[uid]; adSave();
+        cb(null, 'restored the clean save from ' + new Date(sl.t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC (diamonds ' + sl.d + ', gold ' + sl.g + '). The player gets it the next time they log in.');
+      }, '/users/' + uid + '.json');
+    }, '/users/' + uid + '.json');
+  }, '/backups/' + uid + '/s' + sl.i + '.json');
+}
+function audAccept(uid, cb) {          // "this is fine": make the current cloud save the new clean baseline
+  audGet(uid, function (err, r) { if (err || !r) return cb(err || new Error('no save')); const cur = audSnap(r.s, +r.raw.ts || 0); ad.aud[uid] = ad.aud[uid] || { bi: 0, slots: [] }; ad.aud[uid].good = cur; ad.gain[uid] = 0; delete ad.flags[uid]; audBackup(uid, r.raw, cur); cb(null, 'current save accepted as the clean baseline'); });
+}
+/* market purchase gate: buyer must really have the money (audited), and the account must not be flagged */
+function audGate(c, price, cur, done) {
+  if (!FB_SECRET) return done(null);                                              // cannot check without the Firebase key (admin page shows a warning)
+  if (FB_API_KEY && c.vuid !== c.uid) return done('Please update the game and log in again to use the Market Place.');
+  if (ad.flags[c.uid]) return done('Your account is under review. Please contact the game admin.');
+  audCheck(c.uid, function (err, res) {
+    if (err) return done('Could not check your account right now. Try again in a moment.');
+    if (res.none) return done('Your progress is not saved to the cloud yet. Wait a few seconds and try again.');
+    if (!res.clean) return done('Your account is under review. Please contact the game admin.');
+    let spent = 0; ad.pend[c.uid] = (ad.pend[c.uid] || []).filter(function (x) { return Date.now() - x.t < 8000; }); ad.pend[c.uid].forEach(function (x) { if (x.cur === cur) spent += x.p; });
+    const have = (cur === 'd' ? Math.min(res.cur.d, res.upperD) : res.cur.g) - spent;
+    if (have < price) return done('Your saved balance is too low. Wait a few seconds for your game to sync, then try again.');
+    done(null);
+  });
+}
+setInterval(function () {           // audit one online account every 3 seconds, each at most every 5 minutes
+  if (!FB_SECRET) return; let pick = null;
+  clients.forEach(function (c) { const u = c.uid; if (pick || !u || !c.open || !c.joined || ad.bans[u]) return; if (FB_API_KEY && c.vuid !== u) return; if (Date.now() - (ad.audT[u] || 0) > AUD_EVERY) pick = u; });
+  if (pick) { ad.audT[pick] = Date.now(); audCheck(pick, function (e) { if (e) console.log('[audit] ' + pick + ': ' + e.message); }); }
+}, 3000);
 function adNm(id) { id = String(id || ''); return adNames[id] || adNames[id.split('~')[0]] || id; }
 function adSave2(o) { try { const s = String(o.save || ''); return JSON.parse(s.indexOf('AC1.') === 0 ? s.slice(s.indexOf('.', 4) + 1) : s); } catch (e) { return null; } }
 /* read-only view of ONE player's cloud save (the save itself is plain JSON behind a signature) */
@@ -505,6 +606,12 @@ function adHttp(req, res) {
     return fbReq('GET', undefined, function (e, bd) { if (e || !bd) return shell('<p style="color:#f99">Could not read the board.</p>'); const hit = Object.keys(bd).filter(function (k) { return String((bd[k] || {}).n || '').toLowerCase().indexOf(nm) >= 0; }).slice(0, 30); shell('<h3>Players matching "' + adEsc(nm) + '"</h3>' + (hit.length ? hit.map(function (k) { return '<p>' + adEsc(bd[k].n) + ' Lv' + (bd[k].l | 0) + ' 💎' + (bd[k].d | 0).toLocaleString('en-US') + ' <a style="color:#7cf" href="/admin/view?uid=' + encodeURIComponent(k) + '&key=' + K + '">[view account]</a></p>'; }).join('') : '<p>No player found. (Only players who opened the new game version appear on the board.)</p>')); }, '/board.json');
   }
   else if (P === '/admin/mk') { ad.mkOff = q.get('off') === '1'; adSave(); note = 'Market Place is now ' + (ad.mkOff ? 'CLOSED (nobody can list or buy; collecting earnings still works).' : 'OPEN.'); }
+  else if (P === '/admin/restore' || P === '/admin/accept') {
+    const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64), sh = function (t) { res.writeHead(200, T); res.end('<meta name=viewport content="width=device-width,initial-scale=1"><body style="font:15px sans-serif;background:#111;color:#eee;padding:12px;max-width:640px;margin:auto"><p><a style="color:#7cf" href="/admin?key=' + K + '">&larr; Admin</a></p><p>' + adEsc(t) + '</p></body>'); };
+    if (!vu) return sh('Need a uid.');
+    return (P === '/admin/restore' ? audRestore : audAccept)(vu, function (e, msg) { sh(e ? 'Failed: ' + e.message : (P === '/admin/restore' ? 'Account ' : 'Account ') + vu + ': ' + msg); });
+  }
+  else if (P === '/admin/auto') { ad.auto = q.get('on') === '1'; adSave(); note = 'Auto-restore on flag is ' + (ad.auto ? 'ON' : 'off') + '.'; }
   else if (P === '/admin/mkvoid') { const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); note = vu ? 'Market purge for ' + vu + ': ' + adMkPurge(vu) + '.' : 'Need a uid.'; }
   else if (P === '/admin/clear') { ad.rv = {}; adSave(); note = 'All pending rollbacks cleared.'; }
   seen.forEach(function (v, k) { if (Date.now() - v.t > 864e5) seen.delete(k); });
@@ -517,6 +624,10 @@ function adHttp(req, res) {
   h += '<h3>Who is where</h3>'; const rk = Object.keys(rooms).sort(function (a, b) { return rooms[b].length - rooms[a].length; });
   rk.forEach(function (r) { h += '<p><b>' + adEsc(r) + '</b> (' + rooms[r].length + '): ' + rooms[r].map(function (c) { return adEsc(c.name) + ' Lv' + c.lvl + ' <small style="color:#888">' + adEsc(String(c.uid || '-').slice(-6)) + '</small>'; }).join(', ') + '</p>'; });
   h += '<form action="/admin/find" style="margin:8px 0"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">View an account - player name: <input name=name size=14> <button>Find</button></form><form action="/admin/view"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">or account id: <input name=uid size=22> <button>View</button></form>';
+  { const fl = Object.keys(ad.flags);
+    h += '<h3>Account audit</h3><p style="color:#888;font-size:12px">Checks: ' + (FB_SECRET ? '<span style="color:#7f7">active</span>' : '<span style="color:#f88">OFF - set FIREBASE_SECRET</span>') + ' &nbsp; Login-token check: ' + (FB_API_KEY ? '<span style="color:#7f7">on</span>' : '<span style="color:#fa6">OFF - set FIREBASE_API_KEY (anyone can pretend to be any account id)</span>') + ' &nbsp; Accounts tracked: ' + Object.keys(ad.aud).length + '<br>Auto-restore flagged accounts: <b>' + (ad.auto ? 'ON' : 'off') + '</b> ' + (ad.auto ? '<a style="color:#f88" href="/admin/auto?on=0&key=' + K + '">[turn off]</a>' : '<a style="color:#7cf" href="/admin/auto?on=1&key=' + K + '">[turn on]</a>') + '</p>';
+    h += '<h3>Flagged accounts (' + fl.length + ')</h3>' + (fl.length ? fl.map(function (u) { const f = ad.flags[u], a = ad.aud[u] || {}, sl = (a.slots || []).slice().sort(function (x, y) { return y.t - x.t; })[0], eu = encodeURIComponent(u);
+      return '<div style="background:#2a1a1a;border-left:4px solid #f55;padding:8px;margin:6px 0;border-radius:6px"><b>' + adEsc(f.n || '?') + '</b> <small style="color:#888">' + adEsc(u) + '</small><br>' + f.why.map(adEsc).join('<br>') + '<br><small style="color:#999">' + new Date(f.t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Last clean backup: ' + (sl ? new Date(sl.t).toISOString().slice(0, 16).replace('T', ' ') + ' (' + sl.d + ' diamonds)' : 'none') + '</small><br><a style="color:#7cf" href="/admin/view?uid=' + eu + '&key=' + K + '">[view]</a> &nbsp; <a style="color:#fa6" href="/admin/restore?uid=' + eu + '&key=' + K + '" onclick="return confirm(\'Replace the cloud save with the last clean backup?\')">[restore last clean save]</a> &nbsp; <a style="color:#7f7" href="/admin/accept?uid=' + eu + '&key=' + K + '" onclick="return confirm(\'Accept the current save as OK?\')">[accept as OK]</a> &nbsp; <a style="color:#f88" href="/admin/ban?uid=' + eu + '&n=' + encodeURIComponent(f.n || '') + '&why=cheating&key=' + K + '">[BAN]</a></div>'; }).join('') : '<p>None.</p>'); }
   h += '<p>Market Place: <b>' + (ad.mkOff ? 'CLOSED' : 'open') + '</b> ' + (ad.mkOff ? '<a style="color:#7f7" href="/admin/mk?off=0&key=' + K + '">[ Open market ]</a>' : '<a style="color:#f88" href="/admin/mk?off=1&key=' + K + '">[ Close market ]</a>') + '</p>';
   { const pair = {}; ad.sales.forEach(function (x) { const k = x.bu + '>' + x.su; pair[k] = (pair[k] || 0) + 1; });
     { let rows = ''; mkEarn.forEach(function (e, u) { if ((e.g | 0) > 0 || (e.d | 0) > 0) rows += '<tr style="border-top:1px solid #333"><td>' + adEsc(u.slice(0, 10)) + '…</td><td>' + (e.g | 0) + ' gold</td><td>' + (e.d | 0) + ' 💎</td><td><a style="color:#f88" href="/admin/mkvoid?uid=' + encodeURIComponent(u) + '&key=' + K + '">[void]</a> <a style="color:#7cf" href="/admin/view?uid=' + encodeURIComponent(u) + '&key=' + K + '">[view]</a></td></tr>'; });
@@ -546,6 +657,7 @@ function onMessage(c, txt) {
   c.last = Date.now(); let m; try { m = JSON.parse(txt); } catch (e) { return; }
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
+  if (m.t === 'auth') { if (!FB_API_KEY || !m.tok || c.authBusy) return; c.authBusy = true; fbVerifyTok(m.tok, function (err, id) { c.authBusy = false; if (err || !id) return; c.vuid = String(id).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); c.uid = c.vuid; if (ad.bans[c.vuid]) { send(c, { t: 'ban', msg: adBanMsg(ad.bans[c.vuid]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); return; } ad.audT[c.vuid] = Date.now() - AUD_EVERY + 20000; }); return; }
   if (m.t === 'join' || m.t === 'map') { const bu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (bu && ad.bans[bu]) { c.uid = bu; send(c, { t: 'ban', msg: adBanMsg(ad.bans[bu]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); return; } }
   if (ad.maint && m.t === 'join' && !c.joined) { send(c, { t: 'maint', msg: ad.msg }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 300); return; }
   if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   // join a map room (or switch rooms when the player travels)
@@ -559,6 +671,7 @@ function onMessage(c, txt) {
     c.room = room;
     c.name = String(m.name || c.name || 'Player').replace(/[^A-Za-z0-9]/g, '').slice(0, 14) || ('Player' + c.id); c.lvl = num(m.lvl, 1, 150, 1) | 0;
     if (m.uid) c.uid = String(m.uid).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64);
+    if (c.vuid) c.uid = c.vuid;
     c.look = small(m.look); c.eq = small(m.eq); c.cw = small(m.cw); c.mh = num(m.mh, 1, 1e9, 100); c.hp = c.mh;
     const a = Math.random() * Math.PI * 2, r = isArena(room) ? 14 + Math.random() * 38 : 4 + Math.random() * 10; c.x = Math.cos(a) * r; c.z = Math.sin(a) * r; c.joined = true;
     send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) });
