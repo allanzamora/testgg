@@ -47,8 +47,9 @@ server.on('upgrade', function (req, sock) {
   if (!key || clients.size >= MAX_TOTAL + 20) { sock.destroy(); return; }
   sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + crypto.createHash('sha1').update(key + GUID).digest('base64') + '\r\n\r\n');
   sock.setNoDelay(true);
-  const c = { id: nextId++, sock: sock, buf: Buffer.alloc(0), open: true, joined: false, last: Date.now(), kills: 0, deaths: 0, hits: [], states: [], x: 0, z: 0, ry: 0, hp: 1, mh: 1, mv: 0, name: '', lvl: 1 };
+  const c = { id: nextId++, sock: sock, buf: Buffer.alloc(0), open: true, joined: false, last: Date.now(), kills: 0, deaths: 0, hits: [], states: [], x: 0, z: 0, ry: 0, hp: 1, mh: 1, mv: 0, name: '', lvl: 1, ip: adClientIp(req, sock) };
   clients.set(c.id, c);
+  if (adIpBanned(c.ip)) { send(c, { t: 'ban', msg: 'This device / network has been banned. Contact the game admin if you think this is a mistake.' }); setTimeout(function () { try { sock.end(); } catch (e) {} }, 400); }
   sock.on('data', function (d) { parse(c, d); });
   sock.on('close', function () { drop(c); }); sock.on('error', function () { drop(c); });
 });
@@ -77,7 +78,9 @@ const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || _
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
-const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || 'c7zcqlxVa6dsEJldwExNgR9T0hWZIhBvlKNZxxh2', FB_PATH = '/moviex_guilds.json';
+/* ---- persistence: Firebase Realtime Database (REST) + local file fallback ----
+   env FIREBASE_DB_URL (default = the game's database), FIREBASE_SECRET (database secret, needed if your rules are not public for /moviex_guilds) */
+const FB_URL = String(process.env.FIREBASE_DB_URL || 'https://html-codes-encrytper.firebaseio.com').replace(/\/+$/, ''), FB_SECRET = process.env.FIREBASE_SECRET || '', FB_PATH = '/moviex_guilds.json';
 let fbLoaded = false, saveTimer = null, fbDirty = false;
 function fbReq(method, body, cb, pth) {
   let u; try { u = new URL(FB_URL + (pth || FB_PATH) + (FB_SECRET ? ((pth || '').indexOf('?') >= 0 ? '&' : '?') + 'auth=' + encodeURIComponent(FB_SECRET) : '')); } catch (e) { return cb(e); }
@@ -249,7 +252,7 @@ function svKill(c, k) {                     // c died, k killed c
    The server keeps the boss HP (clients send the damage they deal, capped per second), fires the summon phases at 90 / 70 / 50 / 30 / 10 % HP and pays the rewards:
    boss killed inside 30 minutes: every player who hit it gets 2 White Angel Fragments (paid at the kill); time runs out first: 1 fragment for every player who hit it (paid at the end).
    One entry per player per event day: after the reward is paid the player cannot enter again. Rewards wait in crPend until the client claims them ('crcl'). Test: GW_OFFSET_MS shifts the clock. */
-const CR_BASE = 'crboss', CR_DAYS = [0, 3, 4, 5], CR_H = 12, CR_LEN = 30 * 60000, CR_CAP = 50, CR_HP = +process.env.CR_HP_TEST || 1e10, CR_DPS_CAP = 1.5e6, CR_FILE = path.join(process.env.DATA_DIR || __dirname, 'cr_rewards.json');
+const CR_BASE = 'crboss', CR_DAYS = [0, 3, 4, 5], CR_H = 12, CR_LEN = 30 * 60000, CR_CAP = 50, CR_HP = +process.env.CR_HP_TEST || 1e10, CR_HIT_CAP = 1e7, CR_DPS_CAP = 4e7, CR_FILE = path.join(process.env.DATA_DIR || __dirname, 'cr_rewards.json');
 const CR_PH = [[0.9, '90'], [0.7, '70'], [0.5, '50'], [0.3, '30'], [0.1, '10']];
 let crDone = { wk: "", keys: {} };
 const cr = { on: false, endAt: 0, wk: "", inst: new Map(), part: new Map(), sent: {}, hist: [] }, crPend = new Map();
@@ -501,16 +504,21 @@ function social(c, m) {
 
 /* ---------- ADMIN: maintenance / reload everyone / drop rollback.  Set ADMIN_KEY on Render, then open  https://YOUR-SERVER/admin?key=YOUR_KEY ---------- */
 const ADMIN_KEY = String(process.env.ADMIN_KEY || ''), AD_FILE = path.join(process.env.DATA_DIR || __dirname, 'admin.json');
-const ad = { maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0, bans: {}, sales: [], mkOff: false, aud: {}, gain: {}, flags: {}, auto: false, pend: {}, audT: {} }, seen = new Map();
-try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.seq = o.seq | 0; ad.bans = o.bans || {}; ad.sales = o.sales || []; ad.mkOff = !!o.mkOff; ad.aud = o.aud || {}; ad.gain = o.gain || {}; ad.flags = o.flags || {}; ad.auto = !!o.auto; } catch (e) {}
+const ad = { maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0, bans: {}, sales: [], mkOff: false, aud: {}, gain: {}, flags: {}, auto: false, pend: {}, audT: {}, ips: {}, ipBans: {} }, seen = new Map();
+try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.seq = o.seq | 0; ad.bans = o.bans || {}; ad.sales = o.sales || []; ad.mkOff = !!o.mkOff; ad.aud = o.aud || {}; ad.gain = o.gain || {}; ad.flags = o.flags || {}; ad.auto = !!o.auto; ad.ips = o.ips || {}; ad.ipBans = o.ipBans || {}; } catch (e) {}
 if (process.env.MAINTENANCE === '1') ad.maint = true; else if (process.env.MAINTENANCE === '0') ad.maint = false;
-function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq, bans: ad.bans, sales: ad.sales, mkOff: ad.mkOff, aud: ad.aud, gain: ad.gain, flags: ad.flags, auto: ad.auto })); } catch (e) {} }
+function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq, bans: ad.bans, sales: ad.sales, mkOff: ad.mkOff, aud: ad.aud, gain: ad.gain, flags: ad.flags, auto: ad.auto, ips: ad.ips, ipBans: ad.ipBans })); } catch (e) {} }
 /* ---- BANS: kept in admin.json AND in Firebase  bans/{uid}  (so they survive a server restart and the game itself can refuse a banned account at login) ---- */
 function adBanMsg(b) { return 'This account has been banned.' + (b && b.why ? ' Reason: ' + b.why : '') + ' If you think this is a mistake, contact the game admin.'; }
 function adBanKick(uid) { clients.forEach(function (c) { if (c.uid === uid) { send(c, { t: 'ban', msg: adBanMsg(ad.bans[uid]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); } }); }
 function adMkPurge(uid) { let n = 0; try { market.forEach(function (x, id) { if (x.uid === uid) { market.delete(id); n++; } }); const e = mkEarn.get(uid); const had = e ? (e.g | 0) + ' gold, ' + (e.d | 0) + ' diamonds' : ''; mkEarn.delete(uid); mkSave(); return n + ' listings removed' + (had ? ', uncollected earnings voided (' + had + ')' : ''); } catch (e) { return 'purge failed'; } }
+/* ---- IP BANS: a banned cheater keeps making fresh accounts, so the IP address is banned too (IPBAN_DAYS, default 7). DT_EXEMPT = comma list of account ids the DevTools trap never bans. ---- */
+const IPBAN_MS = (+process.env.IPBAN_DAYS || 7) * 86400000, DT_EXEMPT = String(process.env.DT_EXEMPT || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+function adClientIp(req, sock) { const h = req.headers || {}; let ip = String(h['cf-connecting-ip'] || h['true-client-ip'] || String(h['x-forwarded-for'] || '').split(',')[0] || (sock && sock.remoteAddress) || '').trim().replace(/^::ffff:/, ''); return ip.slice(0, 60); }
+function adIpBanned(ip) { const b = ip && ad.ipBans[ip]; if (!b) return null; if (b.until && b.until < Date.now()) { delete ad.ipBans[ip]; adSave(); return null; } return b; }
+function adBanIp(ip, why, uid, name) { if (!ip || ip === '127.0.0.1' || ip === '::1') return; ad.ipBans[ip] = { t: Date.now(), until: Date.now() + IPBAN_MS, why: String(why || '').slice(0, 80), u: uid || '', n: String(name || '').slice(0, 24) }; adSave(); clients.forEach(function (c) { if (c.ip === ip) { send(c, { t: 'ban', msg: 'This device / network has been banned. Contact the game admin if you think this is a mistake.' }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); } }); console.log('[ban] IP ' + ip + ' banned (' + why + ')'); }
 function adBoardDel(uid) { if (uid) fbReq('DELETE', undefined, function (e) { if (e) console.log('[ban] board delete failed: ' + e.message); }, '/board/' + String(uid).replace(/[^A-Za-z0-9_\-]/g, '') + '.json'); }   // a banned account must not stay in the Diamond ranking
-function adBan(uid, name, why) { adBoardDel(uid); const b = { n: String(name || '').slice(0, 24), why: String(why || '').slice(0, 80), t: Date.now() }; ad.bans[uid] = b; adMkPurge(uid); adSave(); fbReq('PUT', b, function (e) { if (e) console.log('[ban] Firebase write failed: ' + e.message); }, '/bans/' + uid + '.json'); adBanKick(uid); }
+function adBan(uid, name, why) { adBoardDel(uid); try { const k = ad.ips[uid]; if (k && k.ip) adBanIp(k.ip, why || 'cheating', uid, name); clients.forEach(function (c) { if (c.uid === uid && c.ip) adBanIp(c.ip, why || 'cheating', uid, name); }); } catch (e) {} const b = { n: String(name || '').slice(0, 24), why: String(why || '').slice(0, 80), t: Date.now() }; ad.bans[uid] = b; adMkPurge(uid); adSave(); fbReq('PUT', b, function (e) { if (e) console.log('[ban] Firebase write failed: ' + e.message); }, '/bans/' + uid + '.json'); adBanKick(uid); }
 function adUnban(uid) { delete ad.bans[uid]; adSave(); fbReq('DELETE', undefined, function (e) { if (e) console.log('[ban] Firebase delete failed: ' + e.message); }, '/bans/' + uid + '.json'); }
 fbReq('GET', undefined, function (e, d) { if (!e && d) { Object.keys(d).forEach(function (k) { if (d[k] && !ad.bans[k]) ad.bans[k] = d[k]; }); adSave(); } Object.keys(ad.bans).forEach(adBoardDel); }, '/bans.json');
 function adSeen(c) { if (c.uid && c.room) seen.set(c.uid, { n: c.name, room: c.room, t: Date.now() }); }
@@ -554,6 +562,14 @@ function fbVerifyTok(tok, cb) {
 }
 function audSnap(s, ts) { const inv = {}; if (s.inv && typeof s.inv === 'object') Object.keys(s.inv).slice(0, 400).forEach(function (k) { inv[k] = s.inv[k] | 0; });
   return { d: Math.max(0, s.diamonds | 0), g: Math.max(0, Math.round(+s.gold || 0)), c: Array.isArray(s.costumes) ? s.costumes.map(String).slice(0, 200) : [], own: Array.isArray(s.owned) ? s.owned.length : 0, inv: inv, ts: ts || 0, t: Date.now() }; }
+function audImpossible(s) {              // things a real account can not have: level without kills, billions of gold on a young account
+  const why = []; let sc = 0, k = 0; try { k = typeof s.kills === 'object' ? Object.values(s.kills || {}).reduce(function (a, b) { return a + (b | 0); }, 0) : (s.kills | 0); } catch (e) {}
+  const lvl = s.lvl | 0, gold = +s.gold || 0, reb = s.reb | 0;
+  if (lvl >= 50 && k < lvl * 3) { sc += 2; why.push('Level ' + lvl + ' with only ' + k + ' monster kills'); }
+  if (gold >= 5e8 && k < 2000) { sc += 2; why.push(Math.round(gold).toLocaleString('en-US') + ' gold with only ' + k + ' kills'); }
+  if (lvl >= 100 && k < 300 && reb > 0) { sc += 1; why.push('Rebirth ' + reb + ' with ' + k + ' kills'); }
+  return { score: sc, why: why };
+}
 function audGet(uid, cb) { fbReq('GET', undefined, function (err, o) { if (err) return cb(err); if (!o || !o.save) return cb(null, null); const s = adSave2(o); cb(null, s ? { raw: o, s: s } : null); }, '/users/' + uid + '.json'); }
 function audGains(uid, since, cb) {            // diamonds the GAME logged for this account (redeem / achievements / boss drop / gift). Client-written, so capped.
   fbReq('GET', undefined, function (err, tr) { if (err) return cb(err); let sum = 0; Object.keys(tr || {}).forEach(function (k) { const x = tr[k]; if (x && x.ty !== 'market' && (x.t | 0) >= since - 120000) sum += Math.max(0, x.a | 0); }); cb(null, Math.min(sum, AUD_CLIENT_CAP)); }, '/diatrans.json?orderBy=' + encodeURIComponent('"u"') + '&equalTo=' + encodeURIComponent('"' + uid + '"'));
@@ -568,6 +584,11 @@ function audCheck(uid, cb) {
   audGet(uid, function (err, r) {
     if (err) return cb(err); if (!r) return cb(null, { none: true });
     const cur = audSnap(r.s, +r.raw.ts || 0); let a = ad.aud[uid];
+    const im = audImpossible(r.s); if (im.score >= 2) {                    // impossible fresh account (edited save): flag, and ban + IP-ban when it is clear
+      ad.flags[uid] = { t: Date.now(), n: String(r.raw.name || '').slice(0, 20), why: im.why, d: cur.d, g: cur.g }; adSave(); console.log('[audit] IMPOSSIBLE ' + uid + ' ' + im.why.join(' | '));
+      if (im.score >= 4 && !ad.bans[uid]) { fbReq('PUT', { save: r.raw.save, ts: r.raw.ts || 0, t: Date.now() }, function () {}, '/backups/' + uid + '/bad.json'); adBan(uid, r.raw.name, 'Edited save (auto): ' + im.why[0]); adBanKick(uid); }
+      return cb(null, { cur: cur, upperD: 0, flags: im.why, clean: false });
+    }
     if (!a) { ad.aud[uid] = { good: cur, bi: 0, slots: [], n: String(r.raw.name || '').slice(0, 20) }; audBackup(uid, r.raw, cur); return cb(null, { cur: cur, upperD: cur.d, flags: [], clean: true }); }
     audGains(uid, a.good.t, function (e2, gain) {
       if (e2) return cb(e2);
@@ -678,6 +699,7 @@ function adHttp(req, res) {
     }
   }
   else if (P === '/admin/ban') { const bu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (bu) { adBan(bu, q.get('n'), q.get('why')); note = 'BANNED ' + (q.get('n') || bu) + '. They are kicked now and cannot log in or play again.'; } else note = 'Nothing done: need the account id (uid).'; }
+  else if (P === '/admin/unbanip') { const ip = String(q.get('ip') || ''); if (ad.ipBans[ip]) { delete ad.ipBans[ip]; adSave(); note = 'IP ' + ip + ' unbanned.'; } }
   else if (P === '/admin/unban') { const bu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (bu) { adUnban(bu); note = 'Unbanned ' + bu + '.'; } }
   else if (P === '/admin/save') { const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); fbReq('GET', undefined, function (e, u) { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }); const s = u && adSave2(u); res.end(JSON.stringify(e ? { error: e.message } : s ? { name: u.name, email: u.email, save: s } : { error: 'not found' }, null, 1)); }, '/users/' + vu + '.json'); return; }
   else if (P === '/admin/view' || P === '/admin/find') {
@@ -724,6 +746,8 @@ function adHttp(req, res) {
     ad.sales.slice(-40).reverse().forEach(function (x) { const sus = pair[x.bu + '>' + x.su] >= 3; h += '<tr style="border-top:1px solid #333;' + (sus ? 'color:#f88' : '') + '"><td>' + adEsc(x.b) + ' &rarr; seller ' + adEsc(x.s) + '<br><small style="color:#666">' + adEsc(String(x.bu).slice(-8)) + ' &rarr; ' + adEsc(String(x.su).slice(-8)) + '</small></td><td>' + (x.p | 0).toLocaleString('en-US') + (x.cur === 'd' ? ' 💎' : ' G') + '<br><small>' + adEsc(x.it) + '</small></td><td><a style="color:#fa4" href="/admin/mkvoid?uid=' + encodeURIComponent(x.su) + '&key=' + K + '">[void seller]</a></td></tr>'; });
     h += '</table>'; }
   h += '<h3>Banned accounts (' + Object.keys(ad.bans).length + ')</h3>';
+  h += '<h3>Banned IP addresses (' + Object.keys(ad.ipBans).length + ')</h3><p style="color:#888">Expire after ' + Math.round(IPBAN_MS / 86400000) + ' days.</p>';
+  Object.keys(ad.ipBans).forEach(function (ip) { const b = ad.ipBans[ip]; h += '<p>' + adEsc(ip) + ' <small style="color:#888">' + adEsc(b.n || '') + ' · ' + adEsc(b.why || '') + ' · until ' + new Date(b.until).toISOString().slice(0, 10) + '</small> <a style="color:#7f7" href="/admin/unbanip?ip=' + encodeURIComponent(ip) + '&key=' + K + '">[unban IP]</a></p>'; });
   Object.keys(ad.bans).forEach(function (k) { const b = ad.bans[k]; h += '<p>' + adEsc(b.n || '?') + ' <small style="color:#888">' + adEsc(k) + '</small> ' + adEsc(b.why || '') + ' <a style="color:#7f7" href="/admin/unban?uid=' + encodeURIComponent(k) + '&key=' + K + '">[unban]</a></p>'; });
   h += '<form action="/admin/ban">Ban by account id: <input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '"><input name=uid size=26 placeholder="uid"> <input name=n size=10 placeholder="name"> <input name=why size=16 placeholder="reason"> <button>Ban</button></form>';
   adBoard(function (bh) { h += bh + '</body>'; res.writeHead(200, T); res.end(h); }, K);
@@ -745,6 +769,10 @@ function onMessage(c, txt) {
   c.last = Date.now(); let m; try { m = JSON.parse(txt); } catch (e) { return; }
   if (!m || typeof m.t !== 'string') return;
   if (m.t === 'p') { send(c, { t: 'p', ts: m.ts, n: c.joined ? inRoom(c.room).length : clients.size }); return; }
+  if (m.t === 'dt') {          // DevTools trap fired on the client: ban the account (and its IP) - only for a verified account id
+    const u = c.uid; if (!u || (FB_API_KEY && c.vuid !== u) || DT_EXEMPT.indexOf(u) >= 0 || ad.bans[u]) return;
+    console.log('[trap] DevTools (' + String(m.w || '').slice(0, 16) + ') ' + c.name + ' ' + u + ' ' + c.ip); adBan(u, c.name, 'Cheating tool (DevTools) detected'); adBanKick(u); return;
+  }
   if (m.t === 'auth') { if (!FB_API_KEY || !m.tok || c.authBusy) return; c.authBusy = true; fbVerifyTok(m.tok, function (err, id) { c.authBusy = false; if (err || !id) return; c.vuid = String(id).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); c.uid = c.vuid; if (ad.bans[c.vuid]) { send(c, { t: 'ban', msg: adBanMsg(ad.bans[c.vuid]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); return; } ad.audT[c.vuid] = Date.now() - AUD_EVERY + 20000; }); return; }
   if (m.t === 'join' || m.t === 'map') { const bu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (bu && ad.bans[bu]) { c.uid = bu; send(c, { t: 'ban', msg: adBanMsg(ad.bans[bu]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); return; } }
   if (ad.maint && m.t === 'join' && !c.joined) { send(c, { t: 'maint', msg: ad.msg }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 300); return; }
@@ -768,6 +796,7 @@ function onMessage(c, txt) {
     if (room === SV_ROOM) { const kk = svKey(c); if (!sv.part.has(kk)) sv.part.set(kk, { kills: 0, done: false, paid: false, vic: {} }); send(c, { t: 'svs', left: svLeft(), kills: sv.part.get(kk).kills, need: SV_NEED }); }
     try { send(c, { t: 'svi', on: sv.on ? 1 : 0, left: svLeft() }); if ((svPend.get(svKey(c)) | 0) > 0) send(c, { t: 'svpk' }); } catch (e) {}
     try { if (crIs(room)) crJoined(c); send(c, { t: 'cri', on: cr.on ? 1 : 0, left: crLeft() }); if ((crPend.get(crKey(c)) | 0) > 0) send(c, { t: 'crpk' }); } catch (e) {}
+    try { if (c.uid && c.ip) { const k0 = ad.ips[c.uid]; if (!k0 || k0.ip !== c.ip) { ad.ips[c.uid] = { ip: c.ip, t: Date.now() }; if (Object.keys(ad.ips).length > 5000) delete ad.ips[Object.keys(ad.ips)[0]]; adSave(); } } } catch (e) {}
     try { adSeen(c); adSendRv(c); } catch (e) {}
     try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
