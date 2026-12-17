@@ -60,14 +60,14 @@ function num(v, lo, hi, d) { v = +v; return isFinite(v) ? Math.min(hi, Math.max(
 function rate(arr, perSec) { const now = Date.now(); while (arr.length && now - arr[0] > 1000) arr.shift(); if (arr.length >= perSec) return false; arr.push(now); return true; }
 function pub(c) { return { id: c.id, name: c.name, lvl: c.lvl, look: c.look, eq: c.eq, cw: c.cw, x: c.x, z: c.z, ry: c.ry, hp: c.hp, mh: c.mh, k: c.kills, d: c.deaths }; }
 /* ---- Slayers (server side): one player-like Lv 150 mob per map. The server picks the spot and the 1-hour respawn clock, so every player sees the same one ---- */
-const SL_FILE = path.join(process.env.DATA_DIR || __dirname, 'slayer_state.json'), SL_WAIT = 3600000;
+const SL_FILE = path.join(process.env.DATA_DIR || __dirname, 'slayer_state' + (process.env.SERVER_ID ? '_' + process.env.SERVER_ID : '') + '.json'), SL_WAIT = 3600000;
 let sly = {}; try { sly = JSON.parse(fs.readFileSync(SL_FILE, 'utf8')) || {}; } catch (e) {}
 let slyFbT = null;
 function slySave() {
   try { fs.writeFileSync(SL_FILE, JSON.stringify(sly)); } catch (e) {}
-  if (slyFbT) return; slyFbT = setTimeout(function () { slyFbT = null; fbReq('PUT', sly, function (err) { if (err) console.log('[slayer] Firebase save failed: ' + err.message); }, '/slayer.json'); }, 1500);
+  if (slyFbT) return; slyFbT = setTimeout(function () { slyFbT = null; fbReq('PUT', sly, function (err) { if (err) console.log('[slayer] Firebase save failed: ' + err.message); }, '/slayer' + (process.env.SERVER_ID ? '_' + String(process.env.SERVER_ID).replace(/[^a-z0-9]/gi, '') : '') + '.json'); }, 1500);
 }
-setTimeout(function () { fbReq('GET', undefined, function (err, d) { if (err || !d || typeof d !== 'object') return; Object.keys(d).forEach(function (k) { const o = d[k]; if (o && (!sly[k] || (o.n | 0) > (sly[k].n | 0) || ((o.n | 0) === (sly[k].n | 0) && (o.until | 0) > (sly[k].until | 0)))) sly[k] = o; }); try { fs.writeFileSync(SL_FILE, JSON.stringify(sly)); } catch (e) {} }, '/slayer.json'); }, 1500);
+setTimeout(function () { fbReq('GET', undefined, function (err, d) { if (err || !d || typeof d !== 'object') return; Object.keys(d).forEach(function (k) { const o = d[k]; if (o && (!sly[k] || (o.n | 0) > (sly[k].n | 0) || ((o.n | 0) === (sly[k].n | 0) && (o.until | 0) > (sly[k].until | 0)))) sly[k] = o; }); try { fs.writeFileSync(SL_FILE, JSON.stringify(sly)); } catch (e) {} }, '/slayer' + (process.env.SERVER_ID ? '_' + String(process.env.SERVER_ID).replace(/[^a-z0-9]/gi, '') : '') + '.json'); }, 1500);
 function slyPlace(s) { const a = Math.random() * Math.PI * 2, r = s.r0 + Math.random() * Math.max(1, s.r1 - s.r0); s.x = +(Math.cos(a) * r).toFixed(1); s.z = +(Math.sin(a) * r).toFixed(1); }
 function slyGet(map, r0, r1) {
   let s = sly[map], now = Date.now();
@@ -82,7 +82,8 @@ const roomDead = new Map();   // room -> Map(mobId -> respawn-at ms): shared mob
 const roomLoot = new Map();   // room -> Map(lid -> {lid,it,x,z,at}) items dropped by dead players (first come, first served)
 let lootSeq = 0; const LOOT_MS = 180000;
 function lootList(room) { const m = roomLoot.get(room), now = Date.now(), out = []; if (m) m.forEach(function (l, k) { if (now - l.at > LOOT_MS) m.delete(k); else out.push({ lid: l.lid, it: l.it, x: l.x, z: l.z }); }); return out; }
-function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)) }; }
+function lootItem(it) { if (!it || typeof it.b !== 'string') return null; const r = (Array.isArray(it.r) ? it.r : []).slice(0, 12).filter(function (q) { return Array.isArray(q) && /^[a-z]{2,8}$/.test(String(q[0])) && isFinite(q[1]); }).map(function (q) { return [String(q[0]), +q[1]]; }); return { b: it.b.replace(/[^A-Za-z0-9_~-]/g, '').slice(0, 40), r: r, u: Math.max(0, Math.min(200, it.u | 0)), s: Math.max(0, Math.min(5, it.s | 0)), m: Math.max(1, Math.min(1024, it.m | 0)), c: lootCu(it.c), q: Math.max(1, Math.min(999, it.q | 0 || 1)) }; }
+function lootCu(o) { if (!o || typeof o !== 'object') return null; const r = {}; let n = 0; Object.keys(o).forEach(function (k) { if (n < 8 && /^[a-z]{2,8}$/.test(k) && isFinite(o[k]) && o[k] > 0 && o[k] < 1e7) { r[k] = +o[k]; n++; } }); return n ? r : null; }
 setInterval(function () { const now = Date.now(); roomLoot.forEach(function (m, room) { m.forEach(function (l, k) { if (now - l.at > LOOT_MS) { m.delete(k); broadcast({ t: 'lx', lid: k }, undefined, room); } }); }); }, 15000);
 function deadList(room) { const d = roomDead.get(room), now = Date.now(), out = []; if (d) d.forEach(function (at, k) { if (at <= now) d.delete(k); else out.push([k, Math.round((at - now) / 1000)]); }); return out; }
 function inRoom(room) { return Array.from(clients.values()).filter(function (c) { return c.joined && c.open && c.room === room; }); }
@@ -439,7 +440,7 @@ function gwHandle(c, m) {
 
 /* ====================== MARKET PLACE ====================== */
 const MK_TAX_PCT = 10;   // market tax (%) taken from every sale; the tax is rounded down (1,111 -> tax 111, seller gets 1,000)
-const MK_PATH = '/moviex_market.json', MK_MAX_USER = 20, MK_MAX = 4000, MK_SLOTS = ['weapon', 'helmet', 'armor', 'pants', 'gloves', 'wings', 'necklace', 'ringL', 'ringR'];
+const MK_PATH = '/moviex_market.json', MK_MAX_USER = 20, MK_MAX = 4000, MK_SLOTS = ['weapon', 'helmet', 'armor', 'pants', 'gloves', 'wings', 'necklace', 'ringL', 'ringR', 'misc'];
 const market = new Map(), mkEarn = new Map(); let nextMk = 1, mkLoaded = false, mkDirty = false, mkTimer = null;
 function mkPack() { const l = {}, e = {}; market.forEach(function (x, k) { l[k] = x; }); mkEarn.forEach(function (x, k) { if (x.g || x.d) e[k] = x; }); return { listings: l, earn: e, next: nextMk }; }
 function mkFromObj(o) { o = o || {}; Object.values(o.listings || {}).forEach(function (x) { if (x && x.id && !market.has(x.id)) market.set(x.id, x); }); Object.keys(o.earn || {}).forEach(function (u) { if (!mkEarn.has(u)) mkEarn.set(u, { g: o.earn[u].g | 0, d: o.earn[u].d | 0 }); }); nextMk = Math.max(nextMk, o.next | 0, 1); }
