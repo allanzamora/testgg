@@ -6,6 +6,7 @@ const MAX_HIT = 2000000, HITS_PER_SEC = 15, STATE_PER_SEC = 25, IDLE_MS = 45000,
 const clients = new Map(); let nextId = 1;
 
 const server = http.createServer(function (req, res) {
+  if (String(req.url || '').indexOf('/unsub') === 0) { try { mailUnsub(req, res); } catch (e) { res.writeHead(500); res.end('error'); } return; }
   if (String(req.url || '').indexOf('/admin') === 0) { try { adHttp(req, res); } catch (e) { res.writeHead(500, { 'Content-Type': 'text/plain' }); res.end('admin error: ' + e.message); } return; }
   res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
   res.end('RanCraft PvP server OK - players online: ' + clients.size + '\n');
@@ -781,6 +782,52 @@ function adView(uid, K, cb) {
 }
 function adEsc(s) { return String(s).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); }
 function adRooms() { const r = {}; clients.forEach(function (c) { if (c.joined && c.open) (r[c.room] || (r[c.room] = [])).push(c); }); return r; }
+/* ---------- ADMIN: e-mail all registered players (game update / promotions) ----------
+   Uses the Brevo (ex-Sendinblue) HTTPS API - free plan = 300 mails/day, no domain needed, just a verified sender address.
+   Render env vars:  BREVO_API_KEY (an API key v3),  MAIL_FROM (the verified sender e-mail),  MAIL_NAME (optional, shown as the sender name).
+   Every mail carries an Unsubscribe link (/unsub); unsubscribed addresses are skipped next time. */
+const MAIL_KEY = String(process.env.BREVO_API_KEY || ''), MAIL_FROM = String(process.env.MAIL_FROM || ''), MAIL_NAME = String(process.env.MAIL_NAME || 'RanCraft');
+let mailJob = null;
+function mailSig(e) { return crypto.createHmac('sha256', ADMIN_KEY || 'x').update(String(e).toLowerCase()).digest('hex').slice(0, 24); }
+function mailUnsub(req, res) {
+  const u = new URL(req.url, 'http://x'), e = String(u.searchParams.get('e') || '').toLowerCase().slice(0, 120), ok = ADMIN_KEY && u.searchParams.get('s') === mailSig(e);
+  if (ok) { ad.mailOff = ad.mailOff || {}; ad.mailOff[e] = Date.now(); adSave(); }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end('<meta name=viewport content="width=device-width,initial-scale=1"><body style="font:16px sans-serif;padding:24px;text-align:center">' + (ok ? 'You have been unsubscribed. You will no longer receive game news e-mails.' : 'This unsubscribe link is not valid.') + '</body>');
+}
+function mailSend(to, subject, text, base, cb) {
+  const sig = mailSig(to), link = base + '/unsub?e=' + encodeURIComponent(to) + '&s=' + sig;
+  const html = '<div style="font:15px/1.5 sans-serif;max-width:560px;margin:auto">' + adEsc(text).replace(/\n/g, '<br>') + '<hr style="margin-top:24px;border:0;border-top:1px solid #ddd"><p style="color:#888;font-size:12px">You get this because you have a ' + adEsc(MAIL_NAME) + ' account. <a href="' + link + '">Unsubscribe</a></p></div>';
+  const body = JSON.stringify({ sender: { name: MAIL_NAME, email: MAIL_FROM }, to: [{ email: to }], subject: subject, htmlContent: html, textContent: text + '\n\nUnsubscribe: ' + link });
+  const rq = require('https').request('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': MAIL_KEY, 'Content-Type': 'application/json', 'Accept': 'application/json', 'Content-Length': Buffer.byteLength(body) }, timeout: 15000 }, function (rs) {
+    let b = ''; rs.on('data', function (d) { b += d; }); rs.on('end', function () { cb(rs.statusCode >= 200 && rs.statusCode < 300 ? null : new Error('HTTP ' + rs.statusCode + ' ' + b.slice(0, 120))); });
+  });
+  rq.on('error', cb); rq.on('timeout', function () { rq.destroy(new Error('timeout')); }); rq.write(body); rq.end();
+}
+function mailList(cb) {       // every uid from Firebase, then each one's saved e-mail (deduplicated, lower-case)
+  fbReq('GET', undefined, function (e, ids) {
+    if (e) return cb(e); const uids = Object.keys(ids || {}), out = {}; let i = 0, run = 0, done = 0;
+    if (!uids.length) return cb(null, []);
+    (function pump() {
+      while (run < 6 && i < uids.length) { run++; const uid = uids[i++]; fbReq('GET', undefined, function (e2, em) { run--; done++; if (!e2 && typeof em === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) out[em.toLowerCase()] = 1; if (done === uids.length) cb(null, Object.keys(out)); else pump(); }, '/users/' + uid + '/email.json'); }
+    })();
+  }, '/users.json?shallow=true');
+}
+function mailStart(subject, text, base, test) {
+  mailJob = { subject: subject, total: 0, sent: 0, fail: 0, skipped: 0, last: '', state: 'reading accounts', t: Date.now() };
+  const job = mailJob;
+  const go = function (list) {
+    job.total = list.length; job.state = 'sending'; let i = 0;
+    (function next() {
+      if (i >= list.length) { job.state = 'finished'; return; }
+      const to = list[i++];
+      if ((ad.mailOff || {})[to] && !test) { job.skipped++; return setTimeout(next, 0); }
+      mailSend(to, subject, text, base, function (e) { if (e) { job.fail++; job.last = to + ': ' + e.message; } else job.sent++; setTimeout(next, 350); });
+    })();
+  };
+  if (test) return go([test]);
+  mailList(function (e, list) { if (e) { job.state = 'failed: ' + e.message; return; } go(list); });
+}
 function adHttp(req, res) {
   const u = new URL(req.url, 'http://x'), q = u.searchParams, T = { 'Content-Type': 'text/html; charset=utf-8' };
   if (!ADMIN_KEY) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Admin is disabled. Set the ADMIN_KEY environment variable on the server.'); return; }
@@ -881,6 +928,21 @@ function adHttp(req, res) {
     const pg = function (inner) { res.writeHead(200, T); res.end('<meta name=viewport content="width=device-width,initial-scale=1"><body style="font:15px sans-serif;background:#111;color:#eee;padding:12px;max-width:640px;margin:auto">' + inner + '<p><a style="color:#7cf" href="/admin?key=' + encodeURIComponent(ADMIN_KEY) + '">&larr; Admin</a></p>'); };
     if (q.get('yes') !== '1') return pg('<h3>Delete ALL NPC purchase logs?</h3><p>This permanently deletes the Firebase <b>shoplog</b> node. Nothing else is touched.</p><p><a style="color:#f88;font-weight:700" href="/admin/shopclear?yes=1&key=' + encodeURIComponent(ADMIN_KEY) + '">[ Yes, delete all shop logs ]</a></p>');
     return fbReq('DELETE', undefined, function (e) { pg(e ? '<p style="color:#f99">Could not delete: ' + adEsc(e.message) + '</p>' : '<p style="color:#7f7">All shop logs deleted.</p>'); }, '/shoplog.json'); }
+  else if (P === '/admin/mail') {
+    const sh = function (inner) { res.writeHead(200, T); res.end('<meta name=viewport content="width=device-width,initial-scale=1"><body style="font:15px sans-serif;background:#111;color:#eee;padding:12px;max-width:640px;margin:auto"><p><a style="color:#7cf" href="/admin?key=' + K + '">&larr; Admin</a></p><h2>E-mail all players</h2>' + inner + '</body>'); };
+    const base = 'https://' + String(req.headers.host || '').replace(/[^A-Za-z0-9.:\-]/g, '');
+    if (!MAIL_KEY || !MAIL_FROM) return sh('<p style="color:#f99">E-mail is not set up. On Render add the environment variables <b>BREVO_API_KEY</b> and <b>MAIL_FROM</b> (a sender address verified in Brevo), then redeploy.</p>');
+    const sub = String(q.get('subject') || '').slice(0, 150), msg = String(q.get('msg') || '').slice(0, 5000), mode = q.get('go');
+    if (mode && sub && msg) {
+      if (mailJob && mailJob.state !== 'finished' && mailJob.state.indexOf('failed') !== 0) return sh('<p style="color:#fc6">A mailing is already running. Wait until it finishes.</p><p><a style="color:#7cf" href="/admin/mail?key=' + K + '">Back</a></p>');
+      if (mode === 'test') { const to = String(q.get('to') || '').trim(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return sh('<p style="color:#f99">Type a valid test address.</p>'); mailStart(sub, msg, base, to); }
+      else if (mode === 'all') mailStart(sub, msg, base, null);
+      return sh('<p style="color:#7f7">Started. Refresh the page to see progress.</p><p><a style="color:#7cf" href="/admin/mail?key=' + K + '">Progress</a></p>');
+    }
+    let h = ''; if (mailJob) h += '<p style="background:#234;padding:8px;border-radius:6px">Last mailing: <b>' + adEsc(mailJob.subject) + '</b><br>State: <b>' + adEsc(mailJob.state) + '</b> &nbsp; Sent: <b>' + mailJob.sent + '</b> / ' + mailJob.total + ' &nbsp; Failed: ' + mailJob.fail + ' &nbsp; Unsubscribed (skipped): ' + mailJob.skipped + (mailJob.last ? '<br><small style="color:#f99">Last error: ' + adEsc(mailJob.last) + '</small>' : '') + '<br><a style="color:#7cf" href="/admin/mail?key=' + K + '">Refresh</a></p>';
+    h += '<form action="/admin/mail"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">Subject:<br><input name=subject size=40 style="width:100%"><br>Message (plain text, new lines kept):<br><textarea name=msg rows=9 style="width:100%"></textarea><br>Test address: <input name=to size=26 placeholder="you@gmail.com"><br><br><button name=go value=test>Send TEST to that address</button> &nbsp; <button name=go value=all onclick="return confirm(\'Send this to ALL registered players?\')" style="background:#a33;color:#fff">Send to ALL players</button></form><p style="color:#888;font-size:13px">Sender: ' + adEsc(MAIL_NAME) + ' &lt;' + adEsc(MAIL_FROM) + '&gt; &middot; free Brevo plan = 300 mails/day &middot; each mail has an Unsubscribe link &middot; unsubscribed so far: ' + Object.keys(ad.mailOff || {}).length + '</p>';
+    return sh(h);
+  }
   else if (P === '/admin/clear') { ad.rv = {}; adSave(); note = 'All pending rollbacks cleared.'; }
   seen.forEach(function (v, k) { if (Date.now() - v.t > 864e5) seen.delete(k); });
   const rooms = adRooms(); let pend = 0; Object.keys(ad.rv).forEach(function (k) { pend += ad.rv[k].length; });
@@ -890,6 +952,7 @@ function adHttp(req, res) {
   h += '<p><a style="color:#7cf" href="/admin/reload?key=' + K + '">[ Reload everyone ]</a><br><br>' + (ad.maint ? '<a style="color:#7f7" href="/admin/maint?on=0&key=' + K + '">[ Turn Maintenance OFF ]</a>' : '<a style="color:#f88" href="/admin/maint?on=1&key=' + K + '">[ Turn Maintenance ON (kicks everyone) ]</a>') + '<br><br><a style="color:#aaa" href="/admin?key=' + K + '">[ Refresh ]</a></p>';
   h += '<p><a style="color:#7fe9ff;font-weight:700" href="/admin/shop?key=' + K + '">[ NPC purchase log: who bought what from which NPC ]</a> &nbsp; <a style="color:#f88" href="/admin/shopclear?key=' + K + '">[ Delete all shop logs ]</a></p>';
   h += '<p><a style="color:#7fe9ff;font-weight:700" href="/admin/scan?key=' + K + '">[ Cheat scan: all accounts ]</a><br><br><a style="color:#7fe9ff;font-weight:700" href="/admin/backup?key=' + K + '">[ Download backup file: items / gold / diamonds of every player ]</a></p>';
+  h += '<p><a style="color:#9f9;font-weight:700" href="/admin/mail?key=' + K + '">[ E-mail all players: updates / promotions ]</a></p>';
   h += '<p><a style="color:#ffd54f;font-weight:700" href="/admin/adjust?key=' + K + '">[ Adjust a player: add / remove gold, diamonds, items ]</a></p>';
   h += '<h3>Rollback drops</h3><form action="/admin/revoke"><input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '">Item id: <input name=item size=22 placeholder="e.g. white_angel_frag"><br>Remove up to: <input name=n size=8 value=1> of it (use 999999 for all)<br>Map / room id: <input name=room size=14 list=rl placeholder="e.g. plains"><datalist id=rl>' + Object.keys(rooms).map(function (r) { return '<option value="' + adEsc(r) + '">'; }).join('') + '</datalist><br>Also players seen there in last <input name=mins size=4 value=180> min<br>or one player uid: <input name=uid size=24><br><br><button>Queue rollback</button></form>';
   h += '<h3>Who is where</h3>'; const rk = Object.keys(rooms).sort(function (a, b) { return rooms[b].length - rooms[a].length; });
