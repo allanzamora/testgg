@@ -95,7 +95,7 @@ function top(room) { return inRoom(room || PVP_ROOM).sort(function (a, b) { retu
 function small(o) { try { const s = JSON.stringify(o); return s.length < 3000 ? o : {}; } catch (e) { return {}; } }
 
 /* ====================== PARTY + GUILD ====================== */
-const PARTY_MAX = 5, GUILD_MAX = 30, GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
+const PARTY_MAX = 5, GUILD_MAX = 50, GUILD_MAX_LV = [30, 35, 40, 45, 50], GUILD_NEED = [10000, 25000, 50000, 75000, 100000], GUILD_QXP = 50, GUILD_QDAY = 5, GUILD_WAR_XP = 1000, GH_ROOM = 'guildhall', GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
@@ -147,8 +147,16 @@ function partyLeave(c, why) {
 function partyJoin(c, pa) { pa.members.push(c.id); c.party = pa.id; partyState(pa); }
 setInterval(function () { parties.forEach(partyState); }, 2000);
 /* ---- guild ---- */
+function guildMax(g) { return GUILD_MAX_LV[Math.min(5, g.lv || 1) - 1]; }
+function guildAddXp(g, n, why) {         // guild EXP: Lv1 10,000 / Lv2 25,000 / Lv3 50,000 / Lv4 75,000 -> next level (Lv5 is the top: max 50 members)
+  g.lv = g.lv || 1; g.xp = (g.xp | 0) + n; let up = 0;
+  while (g.lv < 5 && g.xp >= GUILD_NEED[g.lv - 1]) { g.xp -= GUILD_NEED[g.lv - 1]; g.lv++; up++; }
+  if (g.lv >= 5) g.xp = Math.min(g.xp, GUILD_NEED[4]);
+  saveGuilds(); guildPush(g);
+  if (up) guildOnline(g).forEach(function (x) { say(x, '🏰 Your guild reached Level ' + g.lv + '! Max members: ' + guildMax(g) + '.'); });
+}
 function guildView(g) {
-  return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
+  return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, lv: g.lv || 1, xp: g.xp | 0, need: GUILD_NEED[(g.lv || 1) - 1], max: guildMax(g), ml: g.ml || 1, mr: g.mr | 0, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
 }
 function guildOnline(g) { const out = []; clients.forEach(function (c) { if (c.uid && g.members.has(c.uid) && c.open && c.joined) out.push(c); }); return out; }
 function guildPush(g) { const v = guildView(g); guildOnline(g).forEach(function (c) { send(c, { t: 'gok', g: v }); }); }
@@ -191,6 +199,7 @@ function gwCapCancel(why) { if (!gw.cap) return; gw.cap = null; if (why) gwAnnou
 function gwEnd() {
   gw.on = false; gw.endedAt = Date.now(); const g = gw.owner && guilds.get(gw.owner), name = g ? g.name : '';
   gw.cap = null;
+  if (g) { try { guildAddXp(g, GUILD_WAR_XP, 'war'); } catch (e) {} }
   if (g) {                                     // only players who ENTERED the arena get rewards: winner guild = 8 White Angel Fragments, every other guild = 3 White Angel Fragments
     gw.part.forEach(function (gid, uid) { const pg = guilds.get(gid), mm = pg && pg.members.get(uid); if (!mm) return; mm.wf = (mm.wf | 0) + (gid === g.id ? 8 : 3); });
     saveGuilds(); clients.forEach(function (x) { if (x.open && x.uid && gw.part.has(x.uid)) gwSendKeys(x); });
@@ -561,7 +570,7 @@ function social(c, m) {
   if (t === 'gv') { send(c, { t: 'gok', g: mine ? guildView(mine) : null }); return true; }
   if (t === 'gs') {
     const q = clean(m.q, 16).toLowerCase();
-    const list = Array.from(guilds.values()).filter(function (g) { return !q || g.name.toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return b.members.size - a.members.size; }).slice(0, 25).map(function (g) { const ld = g.members.get(g.leader); return { id: g.id, name: g.name, n: g.members.size, max: GUILD_MAX, leader: ld ? ld.n : '?', desc: g.desc }; });
+    const list = Array.from(guilds.values()).filter(function (g) { return !q || g.name.toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return b.members.size - a.members.size; }).slice(0, 25).map(function (g) { const ld = g.members.get(g.leader); return { id: g.id, name: g.name, n: g.members.size, max: guildMax(g), lv: g.lv || 1, ml: g.ml || 1, mr: g.mr | 0, leader: ld ? ld.n : '?', desc: g.desc }; });
     send(c, { t: 'gl', list: list, q: q }); return true;
   }
   if (t === 'gcr') {
@@ -570,13 +579,15 @@ function social(c, m) {
     if (name.length < 3 || !/^[A-Za-z0-9 ]+$/.test(name)) { send(c, { t: 'ge', msg: 'Guild name: 3-16 letters/numbers.' }); return true; }
     let dup = false; guilds.forEach(function (g) { if (g.name.toLowerCase() === name.toLowerCase()) dup = true; });
     if (dup) { send(c, { t: 'ge', msg: 'That guild name is taken.' }); return true; }
-    const g = { id: nextGuild++, name: name, desc: clean(m.desc, 60), leader: c.uid, created: Date.now(), members: new Map([[c.uid, { n: c.name, l: c.lvl }]]) };
+    const g = { id: nextGuild++, name: name, desc: clean(m.desc, 60), leader: c.uid, created: Date.now(), lv: 1, xp: 0, ml: Math.max(1, Math.min(250, m.ml | 0 || 1)), mr: Math.max(0, Math.min(300, m.mr | 0)), members: new Map([[c.uid, { n: c.name, l: c.lvl }]]) };
     guilds.set(g.id, g); userGuild.set(c.uid, g.id); saveGuilds(); send(c, { t: 'gok', g: guildView(g), created: 1 }); return true;
   }
   if (t === 'gj') {
     if (mine) { send(c, { t: 'ge', msg: 'Leave your guild first.' }); return true; }
     const g = guilds.get(m.id | 0); if (!g) { send(c, { t: 'ge', msg: 'Guild not found.' }); return true; }
-    if (g.members.size >= GUILD_MAX) { send(c, { t: 'ge', msg: 'That guild is full.' }); return true; }
+    if (g.members.size >= guildMax(g)) { send(c, { t: 'ge', msg: 'That guild is full.' }); return true; }
+    const myReb = (c.cw && c.cw._rb) | 0; if (c.lvl < (g.ml || 1)) { send(c, { t: 'ge', msg: 'You need Lv ' + g.ml + ' to join this guild.' }); return true; }
+    if (myReb < (g.mr | 0)) { send(c, { t: 'ge', msg: 'You need Rebirth ' + g.mr + ' to join this guild.' }); return true; }
     g.members.set(c.uid, { n: c.name, l: c.lvl }); userGuild.set(c.uid, g.id); saveGuilds();
     guildPush(g); guildOnline(g).forEach(function (x) { say(x, '🏰 ' + c.name + ' joined the guild!'); }); return true;
   }
@@ -595,7 +606,14 @@ function social(c, m) {
     if (mine.leader !== c.uid) return true; const on = guildOnline(mine); mine.members.forEach(function (mm, u) { userGuild.delete(u); }); guilds.delete(mine.id); saveGuilds();
     on.forEach(function (x) { send(x, { t: 'gok', g: null }); say(x, '🏰 The guild was disbanded.'); }); return true;
   }
-  if (t === 'gn') { if (mine.leader === c.uid) { mine.desc = clean(m.desc, 60); saveGuilds(); guildPush(mine); } return true; }
+  if (t === 'gqd') {                                       // a member finished a Guild Quest: +50 guild EXP (max 5 quests per member per day)
+    const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000);
+    if (!mm) return true; if (mm.qd !== day) { mm.qd = day; mm.qn = 0; }
+    if ((mm.qn | 0) >= GUILD_QDAY) { send(c, { t: 'gqr', ok: 0, left: 0, msg: 'Daily Guild Quest limit reached (' + GUILD_QDAY + ' per day).' }); return true; }
+    mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: GUILD_QXP }); guildAddXp(mine, GUILD_QXP, 'quest'); return true;
+  }
+  if (t === 'gqs') { const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000); send(c, { t: 'gqr', ok: 2, left: GUILD_QDAY - (mm && mm.qd === day ? (mm.qn | 0) : 0) }); return true; }
+  if (t === 'gn') { if (mine.leader === c.uid) { mine.desc = clean(m.desc, 60); if (m.ml != null) mine.ml = Math.max(1, Math.min(250, m.ml | 0 || 1)); if (m.mr != null) mine.mr = Math.max(0, Math.min(300, m.mr | 0)); saveGuilds(); guildPush(mine); } return true; }
   if (t === 'gc') { if (rate(c.chat || (c.chat = []), 3)) { const o = { t: 'gc', n: c.name, msg: clean(m.msg, 120) }; guildOnline(mine).forEach(function (x) { send(x, o); }); } return true; }
   return false;
 }
@@ -668,6 +686,7 @@ function fbVerifyTok(tok, cb) {
   rq.on('error', cb); rq.on('timeout', function () { rq.destroy(new Error('timeout')); }); rq.write(data); rq.end();
 }
 function audSnap(s, ts) { const inv = {}; if (s.inv && typeof s.inv === 'object') Object.keys(s.inv).slice(0, 400).forEach(function (k) { inv[k] = s.inv[k] | 0; });
+  if (s.lk && typeof s.lk === 'object') Object.keys(s.lk).slice(0, 400).forEach(function (k) { inv[k] = (inv[k] | 0) + (s.lk[k] | 0); });      // items stored in the Guild Hall locker still count as the player's items
   return { d: Math.max(0, s.diamonds | 0), g: Math.max(0, Math.round(+s.gold || 0)), c: Array.isArray(s.costumes) ? s.costumes.map(String).slice(0, 200) : [], own: Array.isArray(s.owned) ? s.owned.length : 0, inv: inv, ts: ts || 0, t: Date.now() }; }
 function audImpossible(s) {              // things a real account can not have: level without kills, billions of gold on a young account
   const why = []; let sc = 0, k = 0; try { k = typeof s.kills === 'object' ? Object.values(s.kills || {}).reduce(function (a, b) { return a + (b | 0); }, 0) : (s.kills | 0); } catch (e) {}
@@ -693,6 +712,22 @@ function audBackup(uid, raw, snap) {
   a.slots = a.slots.filter(function (x) { return x.i !== i; }); a.slots.push({ i: i, t: Date.now(), d: snap.d, g: snap.g }); adSave();
   fbReq('PUT', { save: raw.save, ts: raw.ts || 0, d: snap.d, g: snap.g, t: Date.now() }, function (e) { if (e) console.log('[audit] backup failed: ' + e.message); }, '/backups/' + uid + '/s' + i + '.json');
 }
+/* provenance check: premium costumes (>= 1000 diamonds) must leave a trace - an NPC purchase row (shoplog) or an admin gift. A save that simply lists them (edited / forged) leaves none. Runs on the FIRST time an account is seen, which is the gap a forged save used to slip through. */
+function audProv(uid, costumes, cb) {
+  const price = adRules.costumePrice || {}, prem = (costumes || []).filter(function (x) { return (price[x] | 0) >= 1000; });
+  if (!prem.length) return cb(null);
+  fbReq('GET', undefined, function (err, all) {
+    if (err) return cb(null);                                    // cannot read the log: do not accuse
+    const mine = []; Object.keys(all || {}).forEach(function (k) { const x = all[k]; if (x && x.u === uid && x.i) mine.push(String(x.i).toLowerCase()); });
+    const gifts = {}; (ad.adjLog || []).forEach(function (r) { if (r && r.u === uid && r.it) String(r.it).split(/[,+ ]+/).forEach(function (z) { gifts[z] = 1; }); });
+    const un = prem.filter(function (id) {
+      if (gifts[id]) return false; const nm = adNm(id).toLowerCase().replace(/^\[costume\]\s*/, '').replace(/\s*\([a-z]+\)\s*$/, '');
+      return !mine.some(function (m) { return m.indexOf(nm) >= 0 || nm.indexOf(m) >= 0; });
+    });
+    let tot = 0; un.forEach(function (id) { tot += price[id] | 0; });
+    cb(tot >= 3000 ? un.length + ' premium costume(s) worth ' + tot.toLocaleString('en-US') + ' diamonds with NO purchase record / gift: ' + un.slice(0, 6).map(adNm).join(', ') : null);
+  }, '/shoplog.json?orderBy=%22%24key%22&limitToLast=5000');
+}
 /* result: cb(err, {none} | {cur, upperD, flags, clean}) */
 function audCheck(uid, cb) {
   audGet(uid, function (err, r) {
@@ -703,7 +738,12 @@ function audCheck(uid, cb) {
       if (im.score >= 4 && !ad.bans[uid]) { fbReq('PUT', { save: r.raw.save, ts: r.raw.ts || 0, t: Date.now() }, function () {}, '/backups/' + uid + '/bad.json'); adBan(uid, r.raw.name, 'Edited save (auto): ' + im.why[0]); adBanKick(uid); }
       return cb(null, { cur: cur, upperD: 0, flags: im.why, clean: false });
     }
-    if (!a) { ad.aud[uid] = { good: cur, bi: 0, slots: [], n: String(r.raw.name || '').slice(0, 20) }; audBackup(uid, r.raw, cur); return cb(null, { cur: cur, upperD: cur.d, flags: [], clean: true }); }
+    if (!a) {
+      return audProv(uid, cur.c, function (why) {
+        if (why) { ad.flags[uid] = { t: Date.now(), n: String(r.raw.name || '').slice(0, 20), why: [why], d: cur.d, g: cur.g }; adSave(); console.log('[audit] FLAG(first sight) ' + uid + ' ' + why); fbReq('PUT', { save: r.raw.save, ts: r.raw.ts || 0, t: Date.now() }, function () {}, '/backups/' + uid + '/bad.json'); return cb(null, { cur: cur, upperD: 0, flags: [why], clean: false }); }
+        ad.aud[uid] = { good: cur, bi: 0, slots: [], n: String(r.raw.name || '').slice(0, 20) }; audBackup(uid, r.raw, cur); cb(null, { cur: cur, upperD: cur.d, flags: [], clean: true });
+      });
+    }
     audGains(uid, a.good.t, function (e2, gain) {
       if (e2) return cb(e2);
       const base = a.good, explained = (ad.gain[uid] | 0) + gain, upperD = base.d + explained + AUD_SLACK, flags = [];
@@ -849,7 +889,7 @@ function trOnReady(c, o, p) {
   if (st.busy) return; st.busy = true;
   trVerify(c, st, function (why, snap) { st.busy = false; if (c.trS !== st || !o.open) return; if (why) return trBlock(c, o, why, st); st.ok = true; st.snap = snap; trRelease(c, o); });
 }
-
+/* market purchase gate: buyer must really have the money (audited), and the account must not be flagged */
 function audGate(c, price, cur, done) {
   if (!FB_SECRET) return done(null);                                              // cannot check without the Firebase key (admin page shows a warning)
   if (FB_API_KEY && c.vuid !== c.uid) return done('Please update the game and log in again to use the Market Place.');
@@ -864,7 +904,7 @@ function audGate(c, price, cur, done) {
     done(null);
   });
 }
-setInterval(function () {          
+setInterval(function () {           // audit one online account every 3 seconds, each at most every 5 minutes
   if (!FB_SECRET) return; let pick = null;
   clients.forEach(function (c) { const u = c.uid; if (pick || !u || !c.open || !c.joined || ad.bans[u]) return; if (FB_API_KEY && c.vuid !== u) return; if (Date.now() - (ad.audT[u] || 0) > AUD_EVERY) pick = u; });
   if (pick) { ad.audT[pick] = Date.now(); audCheck(pick, function (e) { if (e) console.log('[audit] ' + pick + ': ' + e.message); }); }
@@ -896,7 +936,10 @@ function adView(uid, K, cb) {
 }
 function adEsc(s) { return String(s).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); }
 function adRooms() { const r = {}; clients.forEach(function (c) { if (c.joined && c.open) (r[c.room] || (r[c.room] = [])).push(c); }); return r; }
-
+/* ---------- ADMIN: e-mail all registered players (game update / promotions) ----------
+   Uses the Brevo (ex-Sendinblue) HTTPS API - free plan = 300 mails/day, no domain needed, just a verified sender address.
+   Render env vars:  BREVO_API_KEY (an API key v3),  MAIL_FROM (the verified sender e-mail),  MAIL_NAME (optional, shown as the sender name).
+   Every mail carries an Unsubscribe link (/unsub); unsubscribed addresses are skipped next time. */
 const MAIL_KEY = String(process.env.BREVO_API_KEY || ''), MAIL_FROM = String(process.env.MAIL_FROM || ''), MAIL_NAME = String(process.env.MAIL_NAME || 'RanCraft');
 let mailJob = null;
 function mailSig(e) { return crypto.createHmac('sha256', ADMIN_KEY || 'x').update(String(e).toLowerCase()).digest('hex').slice(0, 24); }
@@ -915,7 +958,7 @@ function mailSend(to, subject, text, base, cb) {
   });
   rq.on('error', cb); rq.on('timeout', function () { rq.destroy(new Error('timeout')); }); rq.write(body); rq.end();
 }
-function mailList(cb) {      
+function mailList(cb) {       // every uid from Firebase, then each one's saved e-mail (deduplicated, lower-case)
   fbReq('GET', undefined, function (e, ids) {
     if (e) return cb(e); const uids = Object.keys(ids || {}), out = {}; let i = 0, run = 0, done = 0;
     if (!uids.length) return cb(null, []);
@@ -981,7 +1024,7 @@ function adHttp(req, res) {
   else if (P === '/admin/crend') { if (cr.on) { crEnd(); note = 'World Boss ended now (contributors were paid 1 fragment where the boss still lived).'; } else note = 'The World Boss is not running.'; }
   else if (P === '/admin/auto') { ad.auto = q.get('on') === '1'; adSave(); note = 'Auto-restore on flag is ' + (ad.auto ? 'ON' : 'off') + '.'; }
   else if (P === '/admin/mkvoid') { const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); note = vu ? 'Market purge for ' + vu + ': ' + adMkPurge(vu) + '.' : 'Need a uid.'; }
-  else if (P === '/admin/adjust') {              
+  else if (P === '/admin/adjust') {              // ---- Player adjust page: add / remove gold, diamonds and items (negative number = remove) ----
     const who = String(q.get('who') || '').trim().slice(0, 64), num = function (k) { const v = parseInt(String(q.get(k) || '').replace(/[^0-9\-]/g, ''), 10); return isFinite(v) ? v : 0; };
     const g = Math.max(-2e9, Math.min(2e9, num('g'))), d = Math.max(-1e7, Math.min(1e7, num('d'))), its = String(q.get('item') || '').split(',').map(function (x) { return x.replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 60); }).filter(Boolean).slice(0, 12), it = its[0] || '', n = Math.max(-1e6, Math.min(1e6, num('n')));
     let msg = ''; if (q.get('cancel')) { ad.adj = {}; adSave(); msg = 'All waiting adjustments were cancelled.'; }
@@ -1108,7 +1151,7 @@ function adHttp(req, res) {
   h += '<form action="/admin/ban">Ban by account id: <input type=hidden name=key value="' + adEsc(ADMIN_KEY) + '"><input name=uid size=26 placeholder="uid"> <input name=n size=10 placeholder="name"> <input name=why size=16 placeholder="reason"> <button>Ban</button></form>';
   adBoard(function (bh) { h += bh + '</body>'; res.writeHead(200, T); res.end(h); }, K);
 }
-
+/* richest accounts from the public Diamond Top board, with how many diamonds the transaction log can account for (diatrans): a big gap = suspicious */
 function adBoard(cb, K) {
   fbReq('GET', undefined, function (e1, board) {
     if (e1 || !board) return cb('<h3>Richest accounts</h3><p style="color:#f99">Could not read the board from Firebase' + (e1 ? ': ' + adEsc(e1.message) : '') + '. Check FIREBASE_SECRET / rules.</p>');
@@ -1137,7 +1180,7 @@ function onMessage(c, txt) {
     const arr = ((f && f.why) || []).filter(function (x) { return x !== why; }); arr.push(why);
     ad.flags[u] = { t: f ? f.t : now, n: String(c.name || (f && f.n) || '').slice(0, 20), why: arr.slice(-8), d: f ? f.d : 0, g: f ? f.g : 0, sc: now }; adSave(); console.log('[flag] ' + c.name + ' ' + u + ' ' + why); return;
   }
-  if (m.t === 'dt') {         
+  if (m.t === 'dt') {          // DevTools trap fired on the client: ban the account (and its IP) - only for a verified account id
     const u = c.uid; if (!u || (FB_API_KEY && c.vuid !== u) || DT_EXEMPT.indexOf(u) >= 0 || ad.bans[u]) return;
     console.log('[trap] DevTools (' + String(m.w || '').slice(0, 16) + ') ' + c.name + ' ' + u + ' ' + c.ip); adBan(u, c.name, 'Cheating tool (DevTools) detected'); adBanKick(u); return;
   }
@@ -1146,6 +1189,7 @@ function onMessage(c, txt) {
   if (ad.maint && m.t === 'join' && !c.joined) { send(c, { t: 'maint', msg: ad.msg }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 300); return; }
   if ((m.t === 'join' && !c.joined) || (m.t === 'map' && c.joined)) {   // join a map room (or switch rooms when the player travels)
     let room = roomOf(m); const was = c.joined ? c.room : null;
+    if (room === GH_ROOM) { const gh = c.uid && userGuild.get(c.uid); if (gh && guilds.get(gh)) room = 'gh' + gh; else { send(c, { t: 'ghno', msg: 'Only guild members can enter the Guild Hall.' }); if (was !== null) return; room = 'plains'; } }   // every guild has its OWN hall room: only its members can see each other there
     if (room === GW_ROOM) { const gu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (gwCanEnter(c, gu)) gw.part.set(gu, userGuild.get(gu)); else { send(c, { t: 'gwno', msg: !gw.on ? 'Guild War is not running right now.' : 'Only guild members can enter the Guild War.' }); if (was !== null) return; room = 'plains'; } }
     if (room === SV_ROOM && was !== SV_ROOM) { const why = svEnter(c); if (why) { send(c, { t: 'svno', msg: why }); if (was !== null) return; room = 'plains'; } }
     if (crIs(room)) { const why = crEnter(c); if (why) { send(c, { t: 'crno', msg: why }); if (was !== null) return; room = 'plains'; } else room = crAssign(c); }
@@ -1157,7 +1201,7 @@ function onMessage(c, txt) {
     c.name = String(m.name || c.name || 'Player').replace(/[^A-Za-z0-9]/g, '').slice(0, 14) || ('Player' + c.id); c.lvl = num(m.lvl, 1, 250, 1) | 0;
     if (m.uid) c.uid = String(m.uid).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64);
     if (c.vuid) c.uid = c.vuid;
-    if (/^hero$/i.test(c.name)) {      
+    if (/^hero$/i.test(c.name)) {      // 'Hero' is only the default name of an account that never chose a name - the real game never lets it connect: edited client => automatic ban (+ IP ban)
       console.log('[trap] "Hero" account: ' + c.uid + ' lvl ' + c.lvl + ' ' + c.ip);
       if (c.uid && (!FB_API_KEY || c.vuid === c.uid)) { if (!ad.bans[c.uid]) adBan(c.uid, 'Hero#' + String(c.uid).slice(0, 6), 'Name "Hero" (never named, edited game) - acct ' + c.uid); adBanKick(c.uid); }
       else { send(c, { t: 'noname', msg: 'Choose your character name first.' }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 300); }
@@ -1197,7 +1241,7 @@ function onMessage(c, txt) {
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     send(o, { t: m.t, from: c.id, fn: c.name, cx: +m.cx || 0, cz: +m.cz || 0, r: m.r === 'lost' ? 'lost' : 'draw' }); return;
   }
-  if (m.t === 'tq' || m.t === 'ta' || m.t === 'tn' || m.t === 'to' || m.t === 'tl' || m.t === 'tc' || m.t === 'tx' || m.t === 'vq' || m.t === 'vr') {   
+  if (m.t === 'tq' || m.t === 'ta' || m.t === 'tn' || m.t === 'to' || m.t === 'tl' || m.t === 'tc' || m.t === 'tx' || m.t === 'vq' || m.t === 'vr') {   // TRADE + VIEW (v8): relayed to the other player in the same room (the clients do the item swap after both confirm)
     if (!c.joined || c.room.indexOf('x_') === 0 || !rate(c.trr || (c.trr = []), 14)) return;
     const o = clients.get(m.to | 0); if (!o || !o.joined || o.room !== c.room || o === c) return;
     let p = {}; try { const j = JSON.stringify(m.p || {}); if (j.length < 8000) p = m.p || {}; } catch (e) {}
@@ -1209,11 +1253,11 @@ function onMessage(c, txt) {
   }
   if (m.t === 'slq') { if (c.room.indexOf('x_') === 0 || !rate(c.slr || (c.slr = []), 12)) return; const map = String(m.map || ''); if (map !== c.room) return; send(c, slyMsg(map, slyGet(map, m.r0, m.r1))); return; }
   if (m.t === 'slk') { if (c.room.indexOf('x_') === 0 || !rate(c.slkr || (c.slkr = []), 6)) return; const map = String(m.map || ''), s = sly[map]; if (map !== c.room || !s || s.until || (m.n | 0) !== s.n) return;
-    const nr = function (x, z) { return Math.hypot((c.x || 0) - x, (c.z || 0) - z) <= 70; };      
+    const nr = function (x, z) { return Math.hypot((c.x || 0) - x, (c.z || 0) - z) <= 70; };      // the killer must really be standing at the slayer (its spot, or where the fight was streamed)
     if ((c.lvl | 0) < 100 || !(nr(s.x, s.z) || (s.lt && Date.now() - s.lt < 60000 && nr(s.lx, s.lz)))) { console.log('[slayer] rejected kill report from ' + (c.name || '?') + ' (not near / low level)'); send(c, slyMsg(map, s)); return; }
     s.hp = null; s.lt = 0; s.until = Date.now() + SL_WAIT; slySave(); console.log('[slayer] ' + map + ' #' + s.n + ' killed by ' + (c.name || '?')); broadcast({ t: 'slx', map: map, n: s.n, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [], w: SL_WAIT }, null, map); return; }
   if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); broadcast({ t: 'mk', s: id, rt: rt, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [] }, c, c.room); return; }
-  if (m.t === 'ms' || m.t === 'mr' || m.t === 'md' || m.t === 'mh') {           
+  if (m.t === 'ms' || m.t === 'mr' || m.t === 'md' || m.t === 'mh') {            // shared mobs: the player who aggroed a mob simulates it and streams it to the room; others send their damage to that owner
     if (!c.joined || c.room.indexOf('x_') === 0) return;
     if (m.t === 'md' || m.t === 'mh') { if (!rate(c.mdr || (c.mdr = []), 60)) return; const o = clients.get(m.to | 0); if (!o || !o.open || o.room !== c.room || o === c) return; send(o, { t: m.t, s: String(m.s || '').slice(0, 40), d: num(m.d, 0, 5e8, 0), f: c.id }); return; }
     if (!rate(c.msr || (c.msr = []), m.t === 'ms' ? 8 : 40)) return;
