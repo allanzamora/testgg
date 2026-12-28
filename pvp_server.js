@@ -95,7 +95,7 @@ function top(room) { return inRoom(room || PVP_ROOM).sort(function (a, b) { retu
 function small(o) { try { const s = JSON.stringify(o); return s.length < 3000 ? o : {}; } catch (e) { return {}; } }
 
 /* ====================== PARTY + GUILD ====================== */
-const PARTY_MAX = 5, GUILD_MAX = 50, GUILD_MAX_LV = [30, 35, 40, 45, 50], GUILD_NEED = [10000, 25000, 50000, 75000, 100000], GUILD_QXP = 50, GUILD_QDAY = 5, GUILD_WAR_XP = 1000, GH_ROOM = 'guildhall', GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
+const PARTY_MAX = 5, GUILD_MAX = 50, GUILD_MAX_LV = [30, 35, 40, 45, 50], GUILD_NEED = [10000, 25000, 50000, 75000, 100000], GUILD_QXP = { C: 20, B: 50, A: 70, S: 100 }, GUILD_QDAY = 5, GUILD_WAR_XP = 1000, GH_ROOM = 'guildhall', GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
@@ -606,11 +606,11 @@ function social(c, m) {
     if (mine.leader !== c.uid) return true; const on = guildOnline(mine); mine.members.forEach(function (mm, u) { userGuild.delete(u); }); guilds.delete(mine.id); saveGuilds();
     on.forEach(function (x) { send(x, { t: 'gok', g: null }); say(x, '🏰 The guild was disbanded.'); }); return true;
   }
-  if (t === 'gqd') {                                       // a member finished a Guild Quest: +50 guild EXP (max 5 quests per member per day)
+  if (t === 'gqd') {                                       // a member finished a Guild Quest: guild EXP by rank C20/B50/A70/S100 (max 5 quests per member per day)
     const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000);
     if (!mm) return true; if (mm.qd !== day) { mm.qd = day; mm.qn = 0; }
     if ((mm.qn | 0) >= GUILD_QDAY) { send(c, { t: 'gqr', ok: 0, left: 0, msg: 'Daily Guild Quest limit reached (' + GUILD_QDAY + ' per day).' }); return true; }
-    mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: GUILD_QXP }); guildAddXp(mine, GUILD_QXP, 'quest'); return true;
+    const qx = GUILD_QXP[m.k] || GUILD_QXP.C; mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: qx }); guildAddXp(mine, qx, 'quest'); return true;
   }
   if (t === 'gqs') { const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000); send(c, { t: 'gqr', ok: 2, left: GUILD_QDAY - (mm && mm.qd === day ? (mm.qn | 0) : 0) }); return true; }
   if (t === 'gn') { if (mine.leader === c.uid) { mine.desc = clean(m.desc, 60); if (m.ml != null) mine.ml = Math.max(1, Math.min(250, m.ml | 0 || 1)); if (m.mr != null) mine.mr = Math.max(0, Math.min(300, m.mr | 0)); saveGuilds(); guildPush(mine); } return true; }
