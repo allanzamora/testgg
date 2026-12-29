@@ -95,7 +95,7 @@ function top(room) { return inRoom(room || PVP_ROOM).sort(function (a, b) { retu
 function small(o) { try { const s = JSON.stringify(o); return s.length < 3000 ? o : {}; } catch (e) { return {}; } }
 
 /* ====================== PARTY + GUILD ====================== */
-const PARTY_MAX = 5, GUILD_MAX = 50, GUILD_MAX_LV = [30, 35, 40, 45, 50], GUILD_NEED = [10000, 25000, 50000, 75000, 100000], GUILD_QXP = { C: 20, B: 50, A: 70, S: 100 }, GUILD_QDAY = 5, GUILD_WAR_XP = 1000, GH_ROOM = 'guildhall', GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
+const PARTY_MAX = 5, GUILD_MAX = 50, GUILD_MAX_LV = [30, 35, 40, 45, 50], GUILD_NEED = [110000, 125000, 150000, 175000, 200000], GUILD_QXP = { C: 20, B: 50, A: 70, S: 100 }, GUILD_QDAY = 5, GUILD_WAR_XP = 1000, GH_ROOM = 'guildhall', GFILE = path.join(process.env.DATA_DIR || __dirname, 'guilds.json');
 const parties = new Map(); let nextParty = 1;
 const guilds = new Map(), userGuild = new Map(); let nextGuild = 1;
 try { const j = JSON.parse(fs.readFileSync(GFILE, 'utf8')); (j.guilds || []).forEach(function (g) { g.members = new Map(Object.entries(g.members || {})); guilds.set(g.id, g); g.members.forEach(function (m, u) { userGuild.set(u, g.id); }); nextGuild = Math.max(nextGuild, g.id + 1); }); } catch (e) {}
@@ -148,6 +148,32 @@ function partyJoin(c, pa) { pa.members.push(c.id); c.party = pa.id; partyState(p
 setInterval(function () { parties.forEach(partyState); }, 2000);
 /* ---- guild ---- */
 function guildMax(g) { return GUILD_MAX_LV[Math.min(5, g.lv || 1) - 1]; }
+/* ---- guild treasury (Treasurer Demon Suan): guild gold goes here; members split it once a month (claim on the 1st, Philippine time) ---- */
+const GQ_GOLD = { C: 50000, B: 100000, A: 250000, S: 600000 }, GW_WIN_GOLD = 10000000, GW_LOSE_GOLD = 2000000;
+function phNow() { return new Date(Date.now() + 8 * 3600000); }
+function monthKey() { const d = phNow(); return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1; }
+function isFirstDay() { return phNow().getUTCDate() === 1; }
+function treasuryAdd(g, n) { g.tr = Math.max(0, Math.floor(Number(g.tr) || 0) + Math.floor(n)); saveGuilds(); }
+function treasuryState(g, uid) {
+  const mk = monthKey(), first = isFirstDay(), mm = g.members.get(uid), tr = Math.floor(Number(g.tr) || 0), n = g.members.size;
+  const snap = g.pm === mk, share = snap ? Math.floor((Number(g.pool) || 0) / Math.max(1, g.pn | 0)) : Math.floor(tr / Math.max(1, n));
+  const claimed = !!(mm && mm.cm === mk), full = snap && (g.pcn | 0) >= (g.pn | 0);
+  return { t: 'gtv', tr: tr, n: n, share: share, first: first, claimed: claimed, can: first && !claimed && !full && share > 0 };
+}
+function treasuryClaim(c, g) {
+  const mk = monthKey(), mm = g.members.get(c.uid); if (!mm) return;
+  if (!isFirstDay()) { send(c, { t: 'gtc', ok: 0, msg: 'The treasury can only be claimed on the 1st day of the month.' }); return; }
+  if (mm.cm === mk) { send(c, { t: 'gtc', ok: 0, msg: 'You already claimed this month.' }); return; }
+  if (g.pm !== mk) {                                          // first claim of the month: lock the pool, return last month's unclaimed gold to the treasury
+    const left = Math.max(0, Math.floor(Number(g.pool) || 0) - Math.floor(Number(g.pcl) || 0)), tr = Math.floor(Number(g.tr) || 0) + left;
+    if (Math.floor(tr / Math.max(1, g.members.size)) <= 0) { g.tr = tr; g.pool = 0; g.pcl = 0; saveGuilds(); send(c, { t: 'gtc', ok: 0, msg: 'The treasury is empty.' }); return; }
+    g.pool = tr; g.tr = 0; g.pn = g.members.size; g.pcl = 0; g.pcn = 0; g.pm = mk;
+  }
+  if ((g.pcn | 0) >= (g.pn | 0)) { send(c, { t: 'gtc', ok: 0, msg: 'This month\'s treasury was already shared by the members present at the time.' }); return; }
+  const share = Math.floor(g.pool / Math.max(1, g.pn | 0));
+  mm.cm = mk; g.pcl = Math.floor(Number(g.pcl) || 0) + share; g.pcn = (g.pcn | 0) + 1; saveGuilds();
+  send(c, { t: 'gtc', ok: 1, gold: share }); send(c, treasuryState(g, c.uid));
+}
 function guildAddXp(g, n, why) {         // guild EXP: Lv1 10,000 / Lv2 25,000 / Lv3 50,000 / Lv4 75,000 -> next level (Lv5 is the top: max 50 members)
   g.lv = g.lv || 1; g.xp = (g.xp | 0) + n; let up = 0;
   while (g.lv < 5 && g.xp >= GUILD_NEED[g.lv - 1]) { g.xp -= GUILD_NEED[g.lv - 1]; g.lv++; up++; }
@@ -156,7 +182,7 @@ function guildAddXp(g, n, why) {         // guild EXP: Lv1 10,000 / Lv2 25,000 /
   if (up) guildOnline(g).forEach(function (x) { say(x, '🏰 Your guild reached Level ' + g.lv + '! Max members: ' + guildMax(g) + '.'); });
 }
 function guildView(g) {
-  return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, lv: g.lv || 1, xp: g.xp | 0, need: GUILD_NEED[(g.lv || 1) - 1], max: guildMax(g), ml: g.ml || 1, mr: g.mr | 0, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
+  return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, lv: g.lv || 1, xp: g.xp | 0, need: GUILD_NEED[(g.lv || 1) - 1], tr: Math.floor(Number(g.tr) || 0), max: guildMax(g), ml: g.ml || 1, mr: g.mr | 0, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
 }
 function guildOnline(g) { const out = []; clients.forEach(function (c) { if (c.uid && g.members.has(c.uid) && c.open && c.joined) out.push(c); }); return out; }
 function guildPush(g) { const v = guildView(g); guildOnline(g).forEach(function (c) { send(c, { t: 'gok', g: v }); }); }
@@ -200,6 +226,10 @@ function gwEnd() {
   gw.on = false; gw.endedAt = Date.now(); const g = gw.owner && guilds.get(gw.owner), name = g ? g.name : '';
   gw.cap = null;
   if (g) { try { guildAddXp(g, GUILD_WAR_XP, 'war'); } catch (e) {} }
+  if (g) { try {                                  // guild gold: winner 10M, every other guild that entered the arena 2M
+    treasuryAdd(g, GW_WIN_GOLD); guildOnline(g).forEach(function (x) { say(x, '💰 Your guild earned ' + GW_WIN_GOLD.toLocaleString() + ' gold for winning the Guild War (Treasurer Demon Suan).'); });
+    const seen = new Set(); gw.part.forEach(function (gid) { if (gid === g.id || seen.has(gid)) return; seen.add(gid); const lg = guilds.get(gid); if (lg) { treasuryAdd(lg, GW_LOSE_GOLD); guildOnline(lg).forEach(function (x) { say(x, '💰 Your guild earned ' + GW_LOSE_GOLD.toLocaleString() + ' gold from the Guild War (Treasurer Demon Suan).'); }); } });
+  } catch (e) {} }
   if (g) {                                     // only players who ENTERED the arena get rewards: winner guild = 8 White Angel Fragments, every other guild = 3 White Angel Fragments
     gw.part.forEach(function (gid, uid) { const pg = guilds.get(gid), mm = pg && pg.members.get(uid); if (!mm) return; mm.wf = (mm.wf | 0) + (gid === g.id ? 8 : 3); });
     saveGuilds(); clients.forEach(function (x) { if (x.open && x.uid && gw.part.has(x.uid)) gwSendKeys(x); });
@@ -610,8 +640,10 @@ function social(c, m) {
     const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000);
     if (!mm) return true; if (mm.qd !== day) { mm.qd = day; mm.qn = 0; }
     if ((mm.qn | 0) >= GUILD_QDAY) { send(c, { t: 'gqr', ok: 0, left: 0, msg: 'Daily Guild Quest limit reached (' + GUILD_QDAY + ' per day).' }); return true; }
-    const qx = GUILD_QXP[m.k] || GUILD_QXP.C; mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: qx }); guildAddXp(mine, qx, 'quest'); return true;
+    const qx = GUILD_QXP[m.k] || GUILD_QXP.C; mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: qx }); guildAddXp(mine, qx, 'quest'); treasuryAdd(mine, Math.floor((GQ_GOLD[m.k] || GQ_GOLD.C) * 0.5)); return true;
   }
+  if (t === 'gts') { send(c, treasuryState(mine, c.uid)); return true; }
+  if (t === 'gtc') { treasuryClaim(c, mine); return true; }
   if (t === 'gqs') { const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000); send(c, { t: 'gqr', ok: 2, left: GUILD_QDAY - (mm && mm.qd === day ? (mm.qn | 0) : 0) }); return true; }
   if (t === 'gn') { if (mine.leader === c.uid) { mine.desc = clean(m.desc, 60); if (m.ml != null) mine.ml = Math.max(1, Math.min(250, m.ml | 0 || 1)); if (m.mr != null) mine.mr = Math.max(0, Math.min(300, m.mr | 0)); saveGuilds(); guildPush(mine); } return true; }
   if (t === 'gc') { if (rate(c.chat || (c.chat = []), 3)) { const o = { t: 'gc', n: c.name, msg: clean(m.msg, 120) }; guildOnline(mine).forEach(function (x) { send(x, o); }); } return true; }
