@@ -158,11 +158,10 @@ function treasuryState(g, uid) {
   const mk = monthKey(), first = isFirstDay(), mm = g.members.get(uid), tr = Math.floor(Number(g.tr) || 0), n = g.members.size;
   const snap = g.pm === mk, share = snap ? Math.floor((Number(g.pool) || 0) / Math.max(1, g.pn | 0)) : Math.floor(tr / Math.max(1, n));
   const claimed = !!(mm && mm.cm === mk), full = snap && (g.pcn | 0) >= (g.pn | 0);
-  return { t: 'gtv', tr: tr, n: n, share: share, first: first, claimed: claimed, can: first && !claimed && !full && share > 0 };
+  return { t: 'gtv', tr: tr, n: n, share: share, first: first, claimed: claimed, can: !claimed && !full && share > 0 };
 }
 function treasuryClaim(c, g) {
   const mk = monthKey(), mm = g.members.get(c.uid); if (!mm) return;
-  if (!isFirstDay()) { send(c, { t: 'gtc', ok: 0, msg: 'The treasury can only be claimed on the 1st day of the month.' }); return; }
   if (mm.cm === mk) { send(c, { t: 'gtc', ok: 0, msg: 'You already claimed this month.' }); return; }
   if (g.pm !== mk) {                                          // first claim of the month: lock the pool, return last month's unclaimed gold to the treasury
     const left = Math.max(0, Math.floor(Number(g.pool) || 0) - Math.floor(Number(g.pcl) || 0)), tr = Math.floor(Number(g.tr) || 0) + left;
@@ -637,14 +636,15 @@ function social(c, m) {
     on.forEach(function (x) { send(x, { t: 'gok', g: null }); say(x, '🏰 The guild was disbanded.'); }); return true;
   }
   if (t === 'gqd') {                                       // a member finished a Guild Quest: guild EXP by rank C20/B50/A70/S100 (max 5 quests per member per day)
-    const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000);
-    if (!mm) return true; if (mm.qd !== day) { mm.qd = day; mm.qn = 0; }
+    const mm = mine.members.get(c.uid), day = Math.floor((Date.now() + 8 * 3600000) / 86400000);
+    if (!mm) return true; if (mm.qd !== day) { mm.qd = day; mm.qn = 0; mm.qs = []; }
+    const qi = m.q == null ? -1 : (m.q | 0); if (qi >= 0) { mm.qs = mm.qs || []; if (mm.qs.indexOf(qi) >= 0) { send(c, { t: 'gqr', ok: 0, left: GUILD_QDAY - (mm.qn | 0), msg: 'You already completed that quest today. Try again tomorrow.' }); return true; } }
     if ((mm.qn | 0) >= GUILD_QDAY) { send(c, { t: 'gqr', ok: 0, left: 0, msg: 'Daily Guild Quest limit reached (' + GUILD_QDAY + ' per day).' }); return true; }
-    const qx = GUILD_QXP[m.k] || GUILD_QXP.C; mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: qx }); guildAddXp(mine, qx, 'quest'); treasuryAdd(mine, Math.floor((GQ_GOLD[m.k] || GQ_GOLD.C) * 0.5)); return true;
+    const qx = GUILD_QXP[m.k] || GUILD_QXP.C; if (qi >= 0) mm.qs.push(qi); mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: qx }); guildAddXp(mine, qx, 'quest'); treasuryAdd(mine, Math.floor((GQ_GOLD[m.k] || GQ_GOLD.C) * 0.5)); return true;
   }
   if (t === 'gts') { send(c, treasuryState(mine, c.uid)); return true; }
   if (t === 'gtc') { treasuryClaim(c, mine); return true; }
-  if (t === 'gqs') { const mm = mine.members.get(c.uid), day = Math.floor(Date.now() / 86400000); send(c, { t: 'gqr', ok: 2, left: GUILD_QDAY - (mm && mm.qd === day ? (mm.qn | 0) : 0) }); return true; }
+  if (t === 'gqs') { const mm = mine.members.get(c.uid), day = Math.floor((Date.now() + 8 * 3600000) / 86400000); send(c, { t: 'gqr', ok: 2, left: GUILD_QDAY - (mm && mm.qd === day ? (mm.qn | 0) : 0) }); return true; }
   if (t === 'gn') { if (mine.leader === c.uid) { mine.desc = clean(m.desc, 60); if (m.ml != null) mine.ml = Math.max(1, Math.min(250, m.ml | 0 || 1)); if (m.mr != null) mine.mr = Math.max(0, Math.min(300, m.mr | 0)); saveGuilds(); guildPush(mine); } return true; }
   if (t === 'gc') { if (rate(c.chat || (c.chat = []), 3)) { const o = { t: 'gc', n: c.name, msg: clean(m.msg, 120) }; guildOnline(mine).forEach(function (x) { send(x, o); }); } return true; }
   return false;
