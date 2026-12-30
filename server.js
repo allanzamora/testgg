@@ -341,7 +341,10 @@ function gdPayRoom(room, r, ok) {
 }
 function gdKill(c, id) {
   if (!ev.on || ev.kind !== 'gd' || !evHall(c)) return; const mt = /^gd([123])_(sl_dark|sl_white|sl_dragon|gamemaster)#(\d{1,3})$/.exec(id); if (!mt || (+mt[1]) > gd.wave) return;
-  const r = gdRoom(c.room); if (r.cleared || r.dead.has(id)) return; r.dead.add(id); if (c.uid && userGuild.get(c.uid)) r.part.set(evKey(c), userGuild.get(c.uid));
+  const r = gdRoom(c.room); if (r.cleared || r.dead.has(id)) return;
+  { const now = Date.now(); c.gdK = (c.gdK || []).filter(function (t) { return now - t < 5000; }); c.gdK.push(now);       // 137 mobs of 1M+ HP can not be killed this fast: a forged 'mk' flood is ignored and flagged
+    if (c.gdK.length > 30) { if (c.uid && !ad.flags[c.uid]) { ad.flags[c.uid] = { t: now, n: String(c.name || '').slice(0, 20), why: ['Guild Defence: ' + c.gdK.length + ' mob-kill reports in 5 seconds (forged kill reports)'], d: 0, g: 0 }; adSave(); console.log('[audit] FLAG gd flood ' + c.uid); } return; } }
+  r.dead.add(id); if (c.uid && userGuild.get(c.uid)) r.part.set(evKey(c), userGuild.get(c.uid));
   gdProgress(c.room);
   if (gd.wave === 3 && r.dead.size >= GD_ALL && Date.now() - r.w3At > 15000) {
     r.cleared = true; gdPayRoom(c.room, r, true); console.log('[defence] ' + c.room + ' cleared');
@@ -356,7 +359,8 @@ function swBroadcast(force) { const st = swState(), k = JSON.stringify([st.sc, s
 function swFinal() { const o = { og: sw.score.og, as: sw.score.as, ef: sw.score.ef }, nf = { og: 0, as: 0, ef: 0 }; sw.fl.forEach(function (f) { if (f.own) { o[f.own] += SW_FLAG_PTS; nf[f.own]++; } }); return { sc: o, nf: nf }; }
 function swKill(c, k) {                       // c died, k killed c
   if (!ev.on || ev.kind !== 'sw' || c.room !== SW_ROOM || !k || k === c || k.room !== SW_ROOM || !k.sc || !c.sc || k.sc === c.sc) return;
-  const key = evKey(k) + '>' + evKey(c), now = Date.now(); if (sw.vic[key] && now - sw.vic[key] < 10000) return; sw.vic[key] = now;
+  const key = evKey(k) + '>' + evKey(c), now = Date.now(); if (sw.vic[key] && now - sw.vic[key].t < 10000) return;
+  const pv = sw.vic[key] || { t: 0, n: 0 }; if (pv.n >= 20) return; pv.t = now; pv.n++; sw.vic[key] = pv;      // the same two players can score at most 20 kills on each other per war (stops alt-account point feeding)
   sw.score[k.sc] += SW_KILL; send(k, { t: 'evsk', p: SW_KILL }); swBroadcast(true);
 }
 function swCapCancel(f, why) { if (!f.cap) return; const cc = clients.get(f.cap.id); f.cap = null; if (cc && cc.open) send(cc, { t: 'evcn', msg: why }); swBroadcast(true); }
@@ -766,10 +770,10 @@ function social(c, m) {
 
 /* ---------- ADMIN: maintenance / reload everyone / drop rollback.  Set ADMIN_KEY on Render, then open  https://YOUR-SERVER/admin?key=YOUR_KEY ---------- */
 const ADMIN_KEY = String(process.env.ADMIN_KEY || ''), AD_FILE = path.join(process.env.DATA_DIR || __dirname, 'admin.json');
-const ad = { ann: { hist: [] }, mq: {}, maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0, bans: {}, sales: [], mkOff: false, aud: {}, gain: {}, flags: {}, auto: false, pend: {}, audT: {}, ips: {}, ipBans: {}, adj: {}, adjLog: [] }, seen = new Map();
-try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.mq = o.mq || {}; ad.ann = o.ann || { hist: [] }; ad.seq = o.seq | 0; ad.bans = o.bans || {}; ad.sales = o.sales || []; ad.mkOff = !!o.mkOff; ad.aud = o.aud || {}; ad.gain = o.gain || {}; ad.flags = o.flags || {}; ad.auto = !!o.auto; ad.ips = o.ips || {}; ad.ipBans = o.ipBans || {}; ad.adj = o.adj || {}; ad.adjLog = o.adjLog || []; } catch (e) {}
+const ad = { ann: { hist: [] }, mq: {}, maint: false, msg: 'The game is under maintenance. Please come back soon.', rv: {}, seq: 0, bans: {}, sales: [], mkOff: false, aud: {}, gain: {}, flags: {}, rcp: {}, rdm: {}, bxo: {}, bxg: {}, auto: false, pend: {}, audT: {}, ips: {}, ipBans: {}, adj: {}, adjLog: [] }, seen = new Map();
+try { const o = JSON.parse(fs.readFileSync(AD_FILE, 'utf8')); ad.maint = !!o.maint; if (o.msg) ad.msg = String(o.msg); ad.rv = o.rv || {}; ad.mq = o.mq || {}; ad.ann = o.ann || { hist: [] }; ad.seq = o.seq | 0; ad.bans = o.bans || {}; ad.sales = o.sales || []; ad.mkOff = !!o.mkOff; ad.aud = o.aud || {}; ad.gain = o.gain || {}; ad.flags = o.flags || {}; ad.rcp = o.rcp || {}; ad.rdm = o.rdm || {}; ad.bxo = o.bxo || {}; ad.bxg = o.bxg || {}; ad.auto = !!o.auto; ad.ips = o.ips || {}; ad.ipBans = o.ipBans || {}; ad.adj = o.adj || {}; ad.adjLog = o.adjLog || []; } catch (e) {}
 if (process.env.MAINTENANCE === '1') ad.maint = true; else if (process.env.MAINTENANCE === '0') ad.maint = false;
-function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq, bans: ad.bans, sales: ad.sales, mkOff: ad.mkOff, aud: ad.aud, gain: ad.gain, flags: ad.flags, auto: ad.auto, ips: ad.ips, ipBans: ad.ipBans, adj: ad.adj, adjLog: ad.adjLog, mq: ad.mq, ann: ad.ann })); } catch (e) {} }
+function adSave() { try { fs.writeFileSync(AD_FILE, JSON.stringify({ maint: ad.maint, msg: ad.msg, rv: ad.rv, seq: ad.seq, bans: ad.bans, sales: ad.sales, mkOff: ad.mkOff, aud: ad.aud, gain: ad.gain, flags: ad.flags, rcp: ad.rcp, rdm: ad.rdm, bxo: ad.bxo, bxg: ad.bxg, auto: ad.auto, ips: ad.ips, ipBans: ad.ipBans, adj: ad.adj, adjLog: ad.adjLog, mq: ad.mq, ann: ad.ann })); } catch (e) {} }
 /* ---- BANS: kept in admin.json AND in Firebase  bans/{uid}  (so they survive a server restart and the game itself can refuse a banned account at login) ---- */
 function adBanMsg(b) { return 'This account has been banned.' + (b && b.why ? ' Reason: ' + b.why : '') + ' If you think this is a mistake, contact the game admin.'; }
 function adBanKick(uid) { clients.forEach(function (c) { if (c.uid === uid) { send(c, { t: 'ban', msg: adBanMsg(ad.bans[uid]) }); setTimeout(function () { try { c.sock.end(); } catch (e) {} }, 400); } }); }
@@ -836,7 +840,7 @@ function audSnap(s, ts) { const inv = {}; if (s.inv && typeof s.inv === 'object'
   return { d: Math.max(0, s.diamonds | 0), g: Math.max(0, Math.round(+s.gold || 0) + Math.round(+s.lkg || 0)), c: Array.isArray(s.costumes) ? s.costumes.map(String).slice(0, 200) : [], own: Array.isArray(s.owned) ? s.owned.length : 0, inv: inv, ts: ts || 0, t: Date.now() }; }
 function audImpossible(s) {              // things a real account can not have: level without kills, billions of gold on a young account
   const why = []; let sc = 0, k = 0; try { k = typeof s.kills === 'object' ? Object.values(s.kills || {}).reduce(function (a, b) { return a + (b | 0); }, 0) : (s.kills | 0); } catch (e) {}
-  const lvl = s.lvl | 0, gold = +s.gold || 0, reb = s.reb | 0;
+  const lvl = s.lvl | 0, gold = (+s.gold || 0) + (+s.lkg || 0), reb = s.reb | 0;      // gold in the Personal Locker counts too
   if (/^hero$/i.test(String(s.name || '')) && !s.named) { sc += 4; why.push('Named "Hero" (never chose a name): Lv ' + lvl + ', ' + Math.round(gold).toLocaleString('en-US') + ' gold'); }
   if (lvl >= 50 && k < lvl * 3) { sc += 2; why.push('Level ' + lvl + ' with only ' + k + ' monster kills'); }
   if (gold >= 5e8 && k < 2000) { sc += 2; why.push(Math.round(gold).toLocaleString('en-US') + ' gold with only ' + k + ' kills'); }
@@ -858,20 +862,105 @@ function audBackup(uid, raw, snap) {
   a.slots = a.slots.filter(function (x) { return x.i !== i; }); a.slots.push({ i: i, t: Date.now(), d: snap.d, g: snap.g }); adSave();
   fbReq('PUT', { save: raw.save, ts: raw.ts || 0, d: snap.d, g: snap.g, t: Date.now() }, function (e) { if (e) console.log('[audit] backup failed: ' + e.message); }, '/backups/' + uid + '/s' + i + '.json');
 }
+/* PURCHASE RECEIPTS: the game sends {t:'rcp'} the moment a costume / diamond item is bought. The server checks the price against its OWN table, stores the receipt under the VERIFIED account id (the shoplog in Firebase is written by the phone, so it can be forged; this can not) and flags prices that are too low. */
+function rcpHandle(c, m) {
+  const u = c.vuid; if (!u) return; const now = Date.now(); c.rcpN = c.rcpN || []; c.rcpN = c.rcpN.filter(function (x) { return now - x < 60000; }); if (c.rcpN.length >= 30) return; c.rcpN.push(now);
+  const id = String(m.i || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 60), cur = m.c === 'd' ? 'd' : 'g', a = Math.max(0, Math.min(1e12, Math.round(+m.a || 0))); if (!id) return;
+  const dp = (adRules.costumePrice || {})[id] | 0, gp = (adRules.costumeGold || {})[id] | 0; let bad = '';
+  if (dp >= 100 && cur === 'd' && a < dp) bad = 'paid ' + a + ' diamonds for ' + id + ' (price ' + dp + ')';
+  if (gp && cur === 'g' && a < gp && !(adRules.costumeFrag || {})[id]) bad = 'paid ' + a + ' gold for ' + id + ' (price ' + gp + ')';
+  else if (gp && cur === 'd' && !dp) bad = 'paid diamonds for gold-only ' + id;
+  const r = ad.rcp[u] = ad.rcp[u] || []; r.push({ i: id, c: cur, a: a, t: now }); if (r.length > 300) r.splice(0, r.length - 300); adSave();
+  if (bad) { ad.flags[u] = { t: now, n: String(c.name || '').slice(0, 20), why: ['Bad purchase receipt: ' + bad], d: 0, g: 0 }; adSave(); console.log('[rcp] BAD ' + u + ' ' + bad); }
+}
+function rcpHas(uid, id) { const r = ad.rcp[uid]; if (!r) return false; for (let i = 0; i < r.length; i++) if (r[i].i === id) return true; return false; }
+/* REDEEM CODES, checked by the SERVER: the code is read from Firebase codes/{key} here, "already redeemed" is kept per VERIFIED account on the server (not in the save, which can be edited), and one-person ("single") codes are claimed here, so a forged phone can not repeat or share a code. The phone only gets the reward AFTER this says ok. */
+const rdmLock = new Set();
+function rdmKey(raw) { return String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40); }
+function rdmHandle(c, m) {
+  const u = c.vuid, no = function (msg) { send(c, { t: 'rdm', ok: 0, msg: msg }); }, now = Date.now();
+  if (!u) return no('Log in to your account to redeem codes (they are checked online).');
+  if (c.rdmBusy || now - (c.rdmT | 0) < 1500) return no('Please wait a moment.'); c.rdmT = now;
+  const key = rdmKey(m.code); if (!key) return no('Enter a code first.');
+  ad.rdm[u] = ad.rdm[u] || {}; if (ad.rdm[u][key]) return no('You already redeemed this code.');
+  c.rdmFail = (c.rdmFail || []).filter(function (x) { return now - x < 600000; }); if (c.rdmFail.length >= 10) return no('Too many wrong codes. Try again in a few minutes.');
+  c.rdmBusy = true;
+  fbReq('GET', undefined, function (err, r) {
+    c.rdmBusy = false;
+    if (err) return no('Could not check the code. Try again.');
+    if (!r || typeof r !== 'object' || r.enabled === false || r.enabled === 'false') { c.rdmFail.push(Date.now()); return no('Invalid code.'); }
+    if (+r.expires && Date.now() > +r.expires) return no('This code has expired.');
+    const gold = Math.max(0, Math.min(1e12, +r.gold || 0)), dia = Math.max(0, Math.min(1e9, +r.diamonds || 0)), xp = Math.max(0, Math.min(1e10, +(r.xp || r.exp) || 0));
+    if (!gold && !dia && !xp && !srvItems(r.items).length) return no('Invalid code.');
+    const its = srvItems(r.items), fin = function () {
+      ad.rdm[u][key] = Date.now(); if (dia) ad.gain[u] = (ad.gain[u] | 0) + dia;
+      its.forEach(function (q) { if (/^box_/.test(q[0])) { ad.bxg[u] = ad.bxg[u] || {}; ad.bxg[u][q[0].slice(4)] = (ad.bxg[u][q[0].slice(4)] | 0) + q[1]; } }); adSave();
+      console.log('[redeem] ' + u + ' ' + key); send(c, { t: 'rdm', ok: 1, key: key, r: { gold: gold, diamonds: dia, xp: xp, items: its.length ? Object.fromEntries(its) : null } });
+    };
+    if (r.single === true || r.single === 'true') {
+      if (r.used || rdmLock.has(key)) return no('This code was already used.'); rdmLock.add(key);
+      fbReq('PUT', u, function (e2) { rdmLock.delete(key); if (e2) return no('Could not claim the code. Try again.'); fin(); }, '/codes/' + key + '/used.json');
+    } else fin();
+  }, '/codes/' + key + '.json');
+}
+function srvItems(x) {            // "a,b:5" | ["a","b"] | {a:1,b:5}  ->  [[id, n]]
+  let l = []; if (!x) return l;
+  if (typeof x === 'string') l = x.split(',').map(function (y) { const q = y.trim().split(':'); return [q[0], +q[1] || 1]; });
+  else if (Array.isArray(x)) l = x.map(function (y) { return Array.isArray(y) ? [String(y[0]), +y[1] || 1] : [String(y), 1]; });
+  else if (typeof x === 'object') l = Object.keys(x).map(function (k) { return [k, +x[k] || 1]; });
+  return l.filter(function (q) { return /^[A-Za-z0-9_\-]{1,60}$/.test(q[0]); }).map(function (q) { return [q[0], Math.max(1, Math.min(1e9, q[1] | 0))]; }).slice(0, 60);
+}
+/* SPECIAL BOXES, opened on the SERVER: it reads the box contents (built-in table below, or Firebase boxes/{id}), rolls the random box itself, checks the pick is really inside the box and tells the phone what it won. Every opening is counted per account; more openings than boxes the server knows were handed out (welcome gift, achievements, admin, codes) flags the account. */
+const BOX_BUILTIN = {
+  white_angel: { mode: 'pick', items: ['white_angel_wings', 'white_angel_pants', 'white_angel_armor', 'white_angel_gloves', 'white_angel_aura', 'white_angel_helmet'] },
+  dark_angel: { mode: 'pick', items: ['cos_dka_wings', 'cos_dka_pants', 'cos_dka_armor', 'cos_dka_gloves', 'cos_dka_helm'] },
+  gm_acc: { mode: 'pick', items: ['gm_necklace', 'gm_ring_l', 'gm_ring_r'] },
+  gm_all: { mode: 'all', items: ['gm_necklace', 'gm_ring_l', 'gm_ring_r'] },
+  angel_random: { mode: 'random', items: ['white_angel_wings', 'white_angel_pants', 'white_angel_armor', 'white_angel_gloves', 'white_angel_aura', 'white_angel_helmet', 'cos_dka_wings', 'cos_dka_pants', 'cos_dka_armor', 'cos_dka_gloves', 'cos_dka_helm'] }
+};
+function bxKnownGrants(u, id) {
+  let n = (id === 'register' ? 1 : 0) + (id === 'white_angel' ? 2 : 0) + ((ad.bxg[u] && ad.bxg[u][id]) | 0);
+  (ad.adjLog || []).forEach(function (r) { if (r && r.u === u && r.it && String(r.it).indexOf('box_' + id) >= 0) n += Math.max(1, r.cnt | 0); });
+  return n;
+}
+function bxoHandle(c, m) {
+  const u = c.vuid, no = function (msg) { send(c, { t: 'bxo', ok: 0, msg: msg }); }, now = Date.now();
+  if (!u) return no('Log in to your account to open boxes.'); if (c.bxBusy || now - (c.bxT | 0) < 800) return no('Please wait a moment.'); c.bxT = now;
+  const id = String(m.b || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40); if (!id) return no('Unknown box.');
+  const go = function (def) {
+    if (!def) return no('The contents of this box have not loaded yet.');
+    const mode = def.mode === 'all' || def.mode === 'random' ? def.mode : 'pick', list = srvItems(def.items), own = new Set(Array.isArray(m.own) ? m.own.map(String).slice(0, 400) : []);
+    let out;
+    if (mode === 'pick') { const q = list.filter(function (x) { return x[0] === String(m.p || ''); })[0]; if (!q) return no('That item is not in this box.'); out = [q]; }
+    else if (mode === 'random') { const pool = list.filter(function (x) { return !own.has(x[0]); }); if (!pool.length) return no('You already own everything in this box.'); out = [pool[Math.floor(Math.random() * pool.length)]]; }
+    else { out = list.filter(function (x) { return !own.has(x[0]); }); if (!out.length) return no('You already own everything in this box.'); }
+    ad.bxo[u] = ad.bxo[u] || {}; ad.bxo[u][id] = (ad.bxo[u][id] | 0) + 1; adSave();
+    if (ad.bxo[u][id] > bxKnownGrants(u, id) + 6) { ad.flags[u] = { t: now, n: String(c.name || '').slice(0, 20), why: ['Opened box "' + id + '" ' + ad.bxo[u][id] + ' times but only ' + bxKnownGrants(u, id) + ' were handed out (admin / codes / welcome / achievements)'], d: 0, g: 0 }; adSave(); console.log('[box] SUSPICIOUS ' + u + ' ' + id); }
+    send(c, { t: 'bxo', ok: 1, b: id, mode: mode, got: out });
+  };
+  if (BOX_BUILTIN[id]) return go(BOX_BUILTIN[id]);
+  c.bxBusy = true;
+  fbReq('GET', undefined, function (err, d) { c.bxBusy = false; if (err) return no('Could not load the box. Try again.'); go(d && typeof d === 'object' ? d : null); }, '/boxes/' + id + '.json');
+}
 /* provenance check: premium costumes (>= 1000 diamonds) must leave a trace - an NPC purchase row (shoplog) or an admin gift. A save that simply lists them (edited / forged) leaves none. Runs on the FIRST time an account is seen, which is the gap a forged save used to slip through. */
 function audProv(uid, costumes, cb) {
   const price = adRules.costumePrice || {}, prem = (costumes || []).filter(function (x) { return (price[x] | 0) >= 1000; });
-  if (!prem.length) return cb(null);
+  const sch = (costumes || []).filter(function (x) { return /^cos_sch_(og|as|ef)_(armor|pants|wings|gloves)$/.test(x); });   // School Uniform costumes: 3,000,000 GOLD each, bought from the School Uniform NPC (leaves a shoplog row)
+  if (!prem.length && !sch.length) return cb(null);
   fbReq('GET', undefined, function (err, all) {
     if (err) return cb(null);                                    // cannot read the log: do not accuse
     const mine = []; Object.keys(all || {}).forEach(function (k) { const x = all[k]; if (x && x.u === uid && x.i) mine.push(String(x.i).toLowerCase()); });
     const gifts = {}; (ad.adjLog || []).forEach(function (r) { if (r && r.u === uid && r.it) String(r.it).split(/[,+ ]+/).forEach(function (z) { gifts[z] = 1; }); });
+    const SN = { og: 'obsidian gate', as: 'aether spire', ef: 'ember forge' }, SK = { armor: 'uniform armor', pants: 'uniform pants', wings: 'flag wings', gloves: 'uniform gloves' };
+    const unSch = sch.filter(function (id) { if (rcpHas(uid, id)) return false; const mt = /^cos_sch_(..)_(.+)$/.exec(id), nm = SN[mt[1]] + ' ' + SK[mt[2]]; return !gifts[id] && !mine.some(function (m) { return m.indexOf(nm) >= 0; }); });
     const un = prem.filter(function (id) {
-      if (gifts[id]) return false; const nm = adNm(id).toLowerCase().replace(/^\[costume\]\s*/, '').replace(/\s*\([a-z]+\)\s*$/, '');
+      if (gifts[id] || rcpHas(uid, id)) return false; const nm = adNm(id).toLowerCase().replace(/^\[costume\]\s*/, '').replace(/\s*\([a-z]+\)\s*$/, '');
       return !mine.some(function (m) { return m.indexOf(nm) >= 0 || nm.indexOf(m) >= 0; });
     });
     let tot = 0; un.forEach(function (id) { tot += price[id] | 0; });
-    cb(tot >= 3000 ? un.length + ' premium costume(s) worth ' + tot.toLocaleString('en-US') + ' diamonds with NO purchase record / gift: ' + un.slice(0, 6).map(adNm).join(', ') : null);
+    const msg = []; if (tot >= 3000) msg.push(un.length + ' premium costume(s) worth ' + tot.toLocaleString('en-US') + ' diamonds with NO purchase record / gift: ' + un.slice(0, 6).map(adNm).join(', '));
+    if (unSch.length >= 2) msg.push(unSch.length + ' School Uniform costume(s) (3,000,000 gold each) with NO purchase record / gift: ' + unSch.slice(0, 6).join(', '));
+    cb(msg.length ? msg.join(' | ') : null);
   }, '/shoplog.json?orderBy=%22%24key%22&limitToLast=5000');
 }
 /* result: cb(err, {none} | {cur, upperD, flags, clean}) */
@@ -1426,6 +1515,9 @@ function onMessage(c, txt) {
     const out = { t: m.t, f: c.id }; if (m.t === 'ms') { if (!Array.isArray(m.a)) return; out.a = m.a.slice(0, 60); slyNote(c.room, out.a); } else { out.s = String(m.s || '').slice(0, 40); out.x = num(m.x, -3000, 3000, 0); out.z = num(m.z, -3000, 3000, 0); }
     broadcast(out, c, c.room); return;
   }
+  if (m.t === 'rdm') { try { rdmHandle(c, m); } catch (e) { console.log('rdm error', e); } return; }
+  if (m.t === 'bxo') { try { bxoHandle(c, m); } catch (e) { console.log('bxo error', e); } return; }
+  if (m.t === 'rcp') { try { rcpHandle(c, m); } catch (e) { console.log('rcp error', e); } return; }
   try { if (m.t.indexOf('ev') === 0 && evHandle(c, m)) return; } catch (e) { console.log('ev msg error', e); }
   try { if (m.t.indexOf('sv') === 0 && svHandle(c, m)) return; } catch (e) { console.log('sv msg error', e); }
   try { if (m.t.indexOf('cr') === 0 && crHandle(c, m)) return; } catch (e) { console.log('cr msg error', e); }
