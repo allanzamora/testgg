@@ -305,6 +305,122 @@ function svKill(c, k) {                     // c died, k killed c
   if (p.kills >= SV_NEED) { p.done = true; p.paid = true; svPay(svKey(k), 2); send(k, { t: 'svdone', w: 2 }); }
 }
 
+/* ====================== 9 PM EVENTS: GUILD DEFENCE + SCHOOL WAR (9:00-9:30 PM PH = 13:00-13:30 UTC) ======================
+   Sat / Mon / Wed / Fri = GUILD DEFENCE: inside every guild's own Guild Hall three waves of mobs appear (9:00, 9:10, 9:20 PM). The mobs are the shared-mob system (same spawn layout on every
+   device, the player who aggroes a mob simulates it, kills are counted here from the 'mk' reports). Everything cleared = 4 White Angel Fragments + 1000 guild EXP for every player who took part,
+   otherwise 2 fragments + 200 guild EXP. Sun / Tue / Thu = SCHOOL WAR on the Guild War layout (room 'schoolwar', 6 flags): kill an enemy school player = 100 points, every flag held at the end = 2000 points.
+   Winner school 5 White Angel Fragments, other schools 2 - only players who entered. Rewards wait in evPend until the client claims them ('evcl'). Test: GW_OFFSET_MS shifts the clock. */
+const EV_H = 13, EV_LEN = 30 * 60000, GD_DAYS = [6, 1, 3, 5], SW_ROOM = 'schoolwar', SW_MAX = 120;
+const GD_AT = [0, 600000, 1200000], GD_TOT = [30, 45, 62], GD_ALL = 137, GD_OK_XP = 1000, GD_FAIL_XP = 200, GD_OK_WF = 4, GD_FAIL_WF = 2;
+const SW_FLAGS = [[31, 18], [0, 36], [-31, 18], [-31, -18], [0, -36], [31, -18]], SW_CAP_R = 6, SW_CAP_MS = 8000, SW_KILL = 100, SW_FLAG_PTS = 2000, SW_WIN_WF = 5, SW_LOSE_WF = 2, SCH_IDS = ['og', 'as', 'ef'];
+const ev = { on: false, kind: '', st: 0, endAt: 0, day: '', sent: {} }, gd = { wave: 0, rooms: new Map() };
+const sw = { score: { og: 0, as: 0, ef: 0 }, fl: [], part: new Map(), vic: {}, lastSt: '' }, evPend = new Map(), EV_FILE = path.join(process.env.DATA_DIR || __dirname, 'ev_rewards.json');
+try { const o = JSON.parse(fs.readFileSync(EV_FILE, 'utf8')); Object.keys(o).forEach(function (k) { if (Array.isArray(o[k])) evPend.set(k, o[k]); }); } catch (e) {}
+function evSave() { try { const o = {}; evPend.forEach(function (v, k) { if (v.length) o[k] = v; }); fs.writeFileSync(EV_FILE, JSON.stringify(o)); } catch (e) {} }
+function evKey(c) { return c.uid || ('c' + c.id); }
+function evStartOf(now) { const d = new Date(now); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), EV_H, 0, 0); }
+function evKindAt(st) { return GD_DAYS.indexOf(new Date(st).getUTCDay()) >= 0 ? 'gd' : 'sw'; }
+function evLeft() { return ev.on ? Math.max(0, ev.endAt - gwNow()) : 0; }
+function evAll(o) { clients.forEach(function (c) { if (c.open && c.joined) send(c, o); }); }
+function evHall(c) { return /^gh./.test(String(c.room)); }
+function evPay(key, n, k, x) { const l = evPend.get(key) || []; l.push([k, n | 0, x | 0]); evPend.set(key, l); evSave(); clients.forEach(function (o) { if (o.open && o.joined && evKey(o) === key) send(o, { t: 'evpk' }); }); }
+function evInfo() { return { t: 'evi', e: ev.kind, on: ev.on ? 1 : 0, left: evLeft() }; }
+function gdRoom(room) { let r = gd.rooms.get(room); if (!r) gd.rooms.set(room, r = { dead: new Set(), part: new Map(), cleared: false, w3At: 0 }); return r; }
+function gdSpawned() { return GD_TOT.slice(0, gd.wave).reduce(function (a, b) { return a + b; }, 0); }
+function gdEnroll(c) {                       // a guild member is inside his hall while Guild Defence runs: he takes part
+  if (!ev.on || ev.kind !== 'gd' || !evHall(c) || !c.uid) return; const gid = userGuild.get(c.uid); if (!gid) return;
+  const r = gdRoom(c.room); r.part.set(evKey(c), gid);
+  send(c, { t: 'evgs', n: gd.wave, left: evLeft(), dead: Array.from(r.dead), cl: r.cleared ? 1 : 0, tot: gdSpawned() });
+}
+function gdProgress(room) { const r = gd.rooms.get(room); if (!r) return; const tot = gdSpawned(); inRoom(room).forEach(function (x) { send(x, { t: 'evgp', d: r.dead.size, tot: tot, n: gd.wave }); }); }
+function gdWave(n) {
+  gd.wave = n; console.log('[defence] wave ' + n);
+  clients.forEach(function (c) { if (c.open && c.joined && evHall(c)) { gdEnroll(c); send(c, { t: 'evgw', n: n, left: evLeft() }); } });
+  gd.rooms.forEach(function (r, room) { if (n === 3) r.w3At = Date.now(); gdProgress(room); });
+}
+function gdPayRoom(room, r, ok) {
+  const gids = new Set(); r.part.forEach(function (gid, key) { gids.add(gid); evPay(key, ok ? GD_OK_WF : GD_FAIL_WF, 'gd', ok ? 1 : 0); });
+  gids.forEach(function (gid) { const g = guilds.get(gid); if (g) { try { guildAddXp(g, ok ? GD_OK_XP : GD_FAIL_XP, 'defence'); guildOnline(g).forEach(function (x) { say(x, '🛡 Guild Defence: your guild earned ' + (ok ? GD_OK_XP : GD_FAIL_XP) + ' guild EXP.'); }); } catch (e) {} } });
+}
+function gdKill(c, id) {
+  if (!ev.on || ev.kind !== 'gd' || !evHall(c)) return; const mt = /^gd([123])_(sl_dark|sl_white|sl_dragon|gamemaster)#(\d{1,3})$/.exec(id); if (!mt || (+mt[1]) > gd.wave) return;
+  const r = gdRoom(c.room); if (r.cleared || r.dead.has(id)) return; r.dead.add(id); if (c.uid && userGuild.get(c.uid)) r.part.set(evKey(c), userGuild.get(c.uid));
+  gdProgress(c.room);
+  if (gd.wave === 3 && r.dead.size >= GD_ALL && Date.now() - r.w3At > 15000) {
+    r.cleared = true; gdPayRoom(c.room, r, true); console.log('[defence] ' + c.room + ' cleared');
+    inRoom(c.room).forEach(function (x) { send(x, { t: 'evge', cl: 1 }); say(x, '🛡 Guild Defence cleared! Every player who took part gets 4 White Angel Fragments + 1000 guild EXP.'); });
+  }
+}
+function swReset() { sw.score = { og: 0, as: 0, ef: 0 }; sw.fl = SW_FLAGS.map(function () { return { own: '', cap: null }; }); sw.part = new Map(); sw.vic = {}; sw.lastSt = ''; }
+function swState() {
+  const t = Date.now(); return { t: 'evss', left: evLeft(), sc: [sw.score.og, sw.score.as, sw.score.ef], fl: sw.fl.map(function (f) { return [f.own, f.cap ? f.cap.sc : '', f.cap ? Math.min(1, (t - f.cap.at) / SW_CAP_MS) : 0, f.cap ? f.cap.n : '']; }), n: inRoom(SW_ROOM).length };
+}
+function swBroadcast(force) { const st = swState(), k = JSON.stringify([st.sc, st.fl.map(function (f) { return [f[0], f[1], Math.round(f[2] * 5)]; }), Math.round(st.left / 1000)]); if (!force && k === sw.lastSt) return; sw.lastSt = k; inRoom(SW_ROOM).forEach(function (x) { send(x, st); }); }
+function swFinal() { const o = { og: sw.score.og, as: sw.score.as, ef: sw.score.ef }, nf = { og: 0, as: 0, ef: 0 }; sw.fl.forEach(function (f) { if (f.own) { o[f.own] += SW_FLAG_PTS; nf[f.own]++; } }); return { sc: o, nf: nf }; }
+function swKill(c, k) {                       // c died, k killed c
+  if (!ev.on || ev.kind !== 'sw' || c.room !== SW_ROOM || !k || k === c || k.room !== SW_ROOM || !k.sc || !c.sc || k.sc === c.sc) return;
+  const key = evKey(k) + '>' + evKey(c), now = Date.now(); if (sw.vic[key] && now - sw.vic[key] < 10000) return; sw.vic[key] = now;
+  sw.score[k.sc] += SW_KILL; send(k, { t: 'evsk', p: SW_KILL }); swBroadcast(true);
+}
+function swCapCancel(f, why) { if (!f.cap) return; const cc = clients.get(f.cap.id); f.cap = null; if (cc && cc.open) send(cc, { t: 'evcn', msg: why }); swBroadcast(true); }
+function swTick() {
+  sw.fl.forEach(function (f, i) {
+    if (!f.cap) return; const cc = clients.get(f.cap.id), fp = SW_FLAGS[i];
+    if (!cc || !cc.open || cc.room !== SW_ROOM) swCapCancel(f, 'The flag capture was interrupted.');
+    else if ((cc.deadAt || 0) >= f.cap.at || cc.hp <= 0) swCapCancel(f, 'You were defeated! Capture cancelled.');
+    else if (Math.hypot(cc.x - fp[0], cc.z - fp[1]) > SW_CAP_R + 2) swCapCancel(f, 'You left the flag. Capture cancelled.');
+    else if (Date.now() - f.cap.at >= SW_CAP_MS) { f.own = f.cap.sc; const nm = f.cap.n; f.cap = null; inRoom(SW_ROOM).forEach(function (x) { say(x, '🚩 ' + nm + ' captured flag ' + (i + 1) + ' for ' + f.own.toUpperCase() + '!'); }); swBroadcast(true); }
+  });
+  swBroadcast(false);
+}
+function evStart(kind, st) {
+  ev.on = true; ev.kind = kind; ev.st = st; ev.day = String(st); ev.endAt = st + EV_LEN; console.log('[event] ' + kind + ' started');
+  if (kind === 'gd') { gd.wave = 0; gd.rooms = new Map(); roomDead.forEach(function (v, room) { if (/^gh./.test(room)) roomDead.delete(room); }); }
+  else swReset();
+  evAll({ t: 'evn', e: kind, k: 'on', left: evLeft() }); evAll(evInfo());
+}
+function evEnd() {
+  const kind = ev.kind; ev.on = false; console.log('[event] ' + kind + ' ended');
+  if (kind === 'gd') {
+    gd.rooms.forEach(function (r, room) { if (!r.cleared) { r.cleared = true; gdPayRoom(room, r, false); } });
+    clients.forEach(function (c) { if (c.open && c.joined && evHall(c)) send(c, { t: 'evge', cl: 0, end: 1 }); });
+    roomDead.forEach(function (v, room) { if (/^gh./.test(room)) roomDead.delete(room); }); gd.wave = 0;
+  } else {
+    const fin = swFinal(), best = Math.max(fin.sc.og, fin.sc.as, fin.sc.ef), win = best > 0 ? SCH_IDS.filter(function (s) { return fin.sc[s] === best; }) : [];
+    sw.part.forEach(function (sc, key) { evPay(key, win.indexOf(sc) >= 0 ? SW_WIN_WF : SW_LOSE_WF, 'sw', win.indexOf(sc) >= 0 ? 1 : 0); });
+    broadcast({ t: 'evse', sc: [fin.sc.og, fin.sc.as, fin.sc.ef], nf: [fin.nf.og, fin.nf.as, fin.nf.ef], win: win }, undefined, SW_ROOM);
+  }
+  evAll(evInfo());
+}
+function evTick() {
+  const now = gwNow(), st = evStartOf(now), kind = evKindAt(st), next = now < st ? st : st + 86400000;
+  if (!ev.on && now >= st && now < st + EV_LEN && ev.day !== String(st)) evStart(kind, st);
+  if (ev.on && now >= ev.endAt) evEnd();
+  if (ev.on && ev.kind === 'gd') GD_AT.forEach(function (at, i) { if (now >= ev.st + at && gd.wave < i + 1) gdWave(i + 1); });
+  if (ev.on && ev.kind === 'sw') swTick();
+  [['10', 600000], ['5', 300000]].forEach(function (a) { const key = next + ':' + a[0]; if (now >= next - a[1] && now < next - a[1] + 60000 && !ev.sent[key]) { ev.sent[key] = 1; evAll({ t: 'evn', e: evKindAt(next), k: a[0], left: next - now }); } });
+}
+setInterval(function () { try { evTick(); } catch (e) { console.log('ev error', e); } }, 1000);
+function evJoined(c) {                       // called after a player joined a room
+  send(c, evInfo()); if ((evPend.get(evKey(c)) || []).length) send(c, { t: 'evpk' });
+  if (ev.on && ev.kind === 'gd' && evHall(c)) gdEnroll(c);
+  if (c.room === SW_ROOM && ev.on) send(c, swState());
+}
+function evHandle(c, m) {
+  if (m.t === 'evcl') { const key = evKey(c), l = evPend.get(key) || []; if (l.length) { evPend.delete(key); evSave(); send(c, { t: 'evr', l: l }); } return true; }
+  if (m.t === 'evq') { send(c, evInfo()); return true; }
+  if (m.t === 'evcap') {
+    if (!ev.on || ev.kind !== 'sw' || c.room !== SW_ROOM || !c.sc) return true; const i = m.i | 0, f = sw.fl[i], fp = SW_FLAGS[i]; if (!f || !fp) return true;
+    if (c.hp <= 0 || (c.deadAt && Date.now() - c.deadAt < 3000)) return true;
+    if (Math.hypot(c.x - fp[0], c.z - fp[1]) > SW_CAP_R) { send(c, { t: 'evcn', msg: 'Stand next to the flag to capture it.' }); return true; }
+    if (f.own === c.sc) { send(c, { t: 'evcn', msg: 'Your school already holds this flag.' }); return true; }
+    if (f.cap) { send(c, { t: 'evcn', msg: 'Somebody is already capturing this flag.' }); return true; }
+    sw.fl.forEach(function (g) { if (g.cap && g.cap.id === c.id) g.cap = null; });
+    f.cap = { id: c.id, sc: c.sc, at: Date.now(), n: c.name }; swBroadcast(true); return true;
+  }
+  return false;
+}
+
 /* ====================== WORLD BOSS: THE CREATOR ======================
    Every Sunday, Wednesday, Thursday and Friday 8:00 PM - 8:30 PM PH time (12:00-12:30 UTC; Guild War is Sat/Mon/Tue). Players enter map 'crboss'; the server puts each player in an INSTANCE
    (room 'crboss_1', 'crboss_2', ...) of max 50 players - when one is full a new one opens. Every instance has its own boss with 10,000,000,000 HP that all players of that instance share.
@@ -1054,6 +1170,15 @@ function adHttp(req, res) {
   }
   else if (P === '/admin/crstart') { if (cr.on) note = 'The World Boss is already running.'; else { crStart('force' + Date.now(), gwNow() + CR_LEN); note = 'World Boss started for 30 minutes (real rewards are paid).'; } }
   else if (P === '/admin/crend') { if (cr.on) { crEnd(); note = 'World Boss ended now (contributors were paid 1 fragment where the boss still lived).'; } else note = 'The World Boss is not running.'; }
+  else if (P === '/admin/evstart') {            // ---- start School War / Guild Defence right now (any time of day) ----
+    const k = q.get('k') === 'sw' ? 'sw' : 'gd', nm = k === 'sw' ? 'School War' : 'Guild Defence';
+    if (ev.on) note = (ev.kind === 'sw' ? 'School War' : 'Guild Defence') + ' is already running. End it first.';
+    else { evStart(k, gwNow()); ev.day = String(evStartOf(gwNow())); note = nm + ' started for 30 minutes (real rewards are paid).'; }
+  }
+  else if (P === '/admin/evend') {
+    const k = q.get('k') === 'sw' ? 'sw' : 'gd', nm = k === 'sw' ? 'School War' : 'Guild Defence';
+    if (ev.on && ev.kind === k) { evEnd(); ev.day = String(evStartOf(gwNow())); note = nm + ' ended now (rewards were paid to the players who took part).'; } else note = nm + ' is not running.';
+  }
   else if (P === '/admin/auto') { ad.auto = q.get('on') === '1'; adSave(); note = 'Auto-restore on flag is ' + (ad.auto ? 'ON' : 'off') + '.'; }
   else if (P === '/admin/mkvoid') { const vu = String(q.get('uid') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); note = vu ? 'Market purge for ' + vu + ': ' + adMkPurge(vu) + '.' : 'Need a uid.'; }
   else if (P === '/admin/adjust') {              // ---- Player adjust page: add / remove gold, diamonds and items (negative number = remove) ----
@@ -1166,6 +1291,8 @@ function adHttp(req, res) {
       if (!cr.inst.size) wb += '<p style="color:#888">No players have entered yet.</p>';
       wb += '<p style="color:#888;font-size:12px">Past events: ' + (cr.hist.slice(-3).reverse().map(function (r) { return new Date(r.t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC: ' + r.inst.length + ' map(s), ' + r.inst.filter(function (x) { return x.dead; }).length + ' killed'; }).join(' | ') || 'none yet') + '</p>';
       h += wb; }
+    { const evb = function (k, nm, sch) { const on = ev.on && ev.kind === k; return '<div style="background:#1a2230;border-left:4px solid ' + (on ? '#7f7' : '#666') + ';padding:6px 8px;margin:5px 0;border-radius:6px"><b>' + nm + '</b> <span style="color:#888;font-size:12px">' + sch + '</span><br>' + (on ? '<b style="color:#7f7">RUNNING</b> (' + Math.ceil(evLeft() / 60000) + ' min left)' : 'not running') + '<br><a style="display:inline-block;margin:6px 8px 2px 0;padding:6px 12px;background:#245;color:#7cf;border-radius:6px;text-decoration:none" href="/admin/evstart?k=' + k + '&key=' + K + '" onclick="return confirm(\'Start ' + nm + ' now for 30 minutes? Rewards are paid.\')">Start ' + nm + '</a><a style="display:inline-block;margin:6px 0 2px;padding:6px 12px;background:#522;color:#f88;border-radius:6px;text-decoration:none" href="/admin/evend?k=' + k + '&key=' + K + '" onclick="return confirm(\'End ' + nm + ' now?\')">End ' + nm + '</a></div>'; };
+      h += '<h3>9 PM events (start / end any time)</h3>' + evb('sw', 'School War', 'Sun / Tue / Thu 9:00-9:30 PM PH') + evb('gd', 'Guild Defence', 'Sat / Mon / Wed / Fri 9:00-9:30 PM PH'); }
     h += '<h3>Account audit</h3><p style="color:#888;font-size:12px">Checks: ' + (FB_SECRET ? '<span style="color:#7f7">active</span>' : '<span style="color:#f88">OFF - set FIREBASE_SECRET</span>') + ' &nbsp; Login-token check: ' + (FB_API_KEY ? '<span style="color:#7f7">on</span>' : '<span style="color:#fa6">OFF - set FIREBASE_API_KEY (anyone can pretend to be any account id)</span>') + ' &nbsp; Accounts tracked: ' + Object.keys(ad.aud).length + '<br>Auto-restore flagged accounts: <b>' + (ad.auto ? 'ON' : 'off') + '</b> ' + (ad.auto ? '<a style="color:#f88" href="/admin/auto?on=0&key=' + K + '">[turn off]</a>' : '<a style="color:#7cf" href="/admin/auto?on=1&key=' + K + '">[turn on]</a>') + '</p>';
     h += '<h3>Flagged accounts (' + fl.length + ')</h3>' + (fl.length ? fl.map(function (u) { const f = ad.flags[u], a = ad.aud[u] || {}, sl = (a.slots || []).slice().sort(function (x, y) { return y.t - x.t; })[0], eu = encodeURIComponent(u);
       return '<div style="background:#2a1a1a;border-left:4px solid #f55;padding:8px;margin:6px 0;border-radius:6px"><b>' + adEsc(f.n || '?') + '</b> <small style="color:#888">' + adEsc(u) + '</small><br>' + f.why.map(adEsc).join('<br>') + '<br><small style="color:#999">' + new Date(f.t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC. Last clean backup: ' + (sl ? new Date(sl.t).toISOString().slice(0, 16).replace('T', ' ') + ' (' + sl.d + ' diamonds)' : 'none') + '</small><br><a style="color:#7cf" href="/admin/view?uid=' + eu + '&key=' + K + '">[view]</a> &nbsp; <a style="color:#fa6" href="/admin/restore?uid=' + eu + '&key=' + K + '" onclick="return confirm(\'Replace the cloud save with the last clean backup?\')">[restore last clean save]</a> &nbsp; <a style="color:#7f7" href="/admin/accept?uid=' + eu + '&key=' + K + '" onclick="return confirm(\'Accept the current save as OK?\')">[accept as OK]</a> &nbsp; <a style="color:#f88" href="/admin/ban?uid=' + eu + '&n=' + encodeURIComponent(f.n || '') + '&why=cheating&key=' + K + '">[BAN]</a></div>'; }).join('') : '<p>None.</p>'); }
@@ -1224,10 +1351,11 @@ function onMessage(c, txt) {
     if (room === GH_ROOM) { const gh = c.uid && userGuild.get(c.uid); if (gh && guilds.get(gh)) room = 'gh' + gh; else { send(c, { t: 'ghno', msg: 'Only guild members can enter the Guild Hall.' }); if (was !== null) return; room = 'plains'; } }   // every guild has its OWN hall room: only its members can see each other there
     if (room === 'campus') { const scid = String(m.sc || (m.cw && m.cw._sc) || ''); if (/^(og|as|ef)$/.test(scid)) room = 'sc_' + scid; else { send(c, { t: 'ghno', msg: 'Enroll in a school at the School Registrar first.' }); if (was !== null) return; room = 'plains'; } }   // each school has its OWN campus room: only students of the same school see each other
     if (room === GW_ROOM) { const gu = String(m.uid || c.uid || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 64); if (gwCanEnter(c, gu)) gw.part.set(gu, userGuild.get(gu)); else { send(c, { t: 'gwno', msg: !gw.on ? 'Guild War is not running right now.' : 'Only guild members can enter the Guild War.' }); if (was !== null) return; room = 'plains'; } }
+    if (room === SW_ROOM && was !== SW_ROOM) { const sc0 = String(m.sc || (m.cw && m.cw._sc) || ''); if (!ev.on || ev.kind !== 'sw') { send(c, { t: 'evno', msg: 'School War is not running right now.' }); if (was !== null) return; room = 'plains'; } else if (SCH_IDS.indexOf(sc0) < 0) { send(c, { t: 'evno', msg: 'Enroll in a school at the School Registrar first.' }); if (was !== null) return; room = 'plains'; } }
     if (room === SV_ROOM && was !== SV_ROOM) { const why = svEnter(c); if (why) { send(c, { t: 'svno', msg: why }); if (was !== null) return; room = 'plains'; } }
     if (crIs(room)) { const why = crEnter(c); if (why) { send(c, { t: 'crno', msg: why }); if (was !== null) return; room = 'plains'; } else room = crAssign(c); }
     if (was === room) { if (c.joined) send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) }); return; }   // same map reloaded: resend who is here
-    if (inRoom(room).filter(function (x) { return x !== c; }).length >= ((room === GW_ROOM || room === SV_ROOM) ? 120 : (crIs(room) ? CR_CAP : MAX_PLAYERS))) { send(c, { t: 'full' }); if (!c.joined) c.sock.end(); return; }
+    if (inRoom(room).filter(function (x) { return x !== c; }).length >= ((room === GW_ROOM || room === SV_ROOM || room === SW_ROOM) ? 120 : (crIs(room) ? CR_CAP : MAX_PLAYERS))) { send(c, { t: 'full' }); if (!c.joined) c.sock.end(); return; }
     if (was === SV_ROOM && room !== SV_ROOM) svLeave(c);
     if (was !== null) broadcast({ t: 'l', id: c.id }, c, was);
     c.room = room;
@@ -1241,6 +1369,8 @@ function onMessage(c, txt) {
       return;
     }
     c.look = small(m.look); c.eq = small(m.eq); c.cw = small(m.cw); c.mh = num(m.mh, 1, 1e9, 100); c.hp = c.mh;
+    { const sc1 = String(m.sc || (m.cw && m.cw._sc) || ''); c.sc = SCH_IDS.indexOf(sc1) >= 0 ? sc1 : ''; }
+    if (room === SW_ROOM && c.sc) { sw.part.set(evKey(c), c.sc); }
     const a = Math.random() * Math.PI * 2, r = isArena(room) ? 14 + Math.random() * 38 : 4 + Math.random() * 10; c.x = Math.cos(a) * r; c.z = Math.sin(a) * r; c.joined = true;
     send(c, { t: 'w', v: 8, loot: lootList(room), dead: deadList(room), id: c.id, x: c.x, z: c.z, players: inRoom(room).filter(function (x) { return x !== c; }).map(pub), top: top(room) });
     broadcast({ t: 'j', p: pub(c) }, c, room);
@@ -1249,6 +1379,7 @@ function onMessage(c, txt) {
     try { if (crIs(room)) crJoined(c); send(c, { t: 'cri', on: cr.on ? 1 : 0, left: crLeft() }); if ((crPend.get(crKey(c)) | 0) > 0) send(c, { t: 'crpk' }); } catch (e) {}
     try { if (c.uid && c.ip) { const k0 = ad.ips[c.uid]; if (!k0 || k0.ip !== c.ip) { ad.ips[c.uid] = { ip: c.ip, t: Date.now() }; if (Object.keys(ad.ips).length > 5000) delete ad.ips[Object.keys(ad.ips)[0]]; adSave(); } } } catch (e) {}
     try { adSeen(c); adSendRv(c); } catch (e) {}
+    try { evJoined(c); } catch (e) { console.log('ev join error', e); }
     try { socialJoined(c, was === null); gwSendKeys(c); if (was === null && gw.on && gwGuildOf(c)) send(c, { t: 'gwn', k: 'on', left: Math.max(0, gw.endAt - gwNow()) }); } catch (e) {} return;
   }
   if (m.t === 'adjok') {       // the player's game applied an admin adjustment: log what really happened
@@ -1289,7 +1420,7 @@ function onMessage(c, txt) {
     const nr = function (x, z) { return Math.hypot((c.x || 0) - x, (c.z || 0) - z) <= 70; };      // the killer must really be standing at the slayer (its spot, or where the fight was streamed)
     if ((c.lvl | 0) < 100 || !(nr(s.x, s.z) || (s.lt && Date.now() - s.lt < 60000 && nr(s.lx, s.lz)))) { console.log('[slayer] rejected kill report from ' + (c.name || '?') + ' (not near / low level)'); send(c, slyMsg(map, s)); return; }
     s.hp = null; s.lt = 0; s.until = Date.now() + SL_WAIT; slySave(); console.log('[slayer] ' + map + ' #' + s.n + ' killed by ' + (c.name || '?')); broadcast({ t: 'slx', map: map, n: s.n, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [], w: SL_WAIT }, null, map); return; }
-  if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); broadcast({ t: 'mk', s: id, rt: rt, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [] }, c, c.room); return; }
+  if (m.t === 'mk') { if (c.room.indexOf('x_') === 0 || !rate(c.mkr || (c.mkr = []), 30)) return; const id = String(m.s || '').replace(/[^A-Za-z0-9_#]/g, '').slice(0, 40), rt = num(m.rt, 1, 900, 8); if (!id) return; let d = roomDead.get(c.room); if (!d) roomDead.set(c.room, d = new Map()); d.set(id, Date.now() + rt * 1000); if (id.indexOf('gd') === 0) { try { gdKill(c, id); } catch (e) { console.log('gd kill error', e); } } broadcast({ t: 'mk', s: id, rt: rt, c: Array.isArray(m.c) ? m.c.slice(0, 20).map(function (x) { return x | 0; }) : [] }, c, c.room); return; }
   if (m.t === 'ms' || m.t === 'mr' || m.t === 'md' || m.t === 'mh') {            // shared mobs: the player who aggroed a mob simulates it and streams it to the room; others send their damage to that owner
     if (!c.joined || c.room.indexOf('x_') === 0) return;
     if (m.t === 'md' || m.t === 'mh') { if (!rate(c.mdr || (c.mdr = []), 60)) return; const o = clients.get(m.to | 0); if (!o || !o.open || o.room !== c.room || o === c) return; send(o, { t: m.t, s: String(m.s || '').slice(0, 40), d: num(m.d, 0, 5e8, 0), f: c.id }); return; }
@@ -1297,6 +1428,7 @@ function onMessage(c, txt) {
     const out = { t: m.t, f: c.id }; if (m.t === 'ms') { if (!Array.isArray(m.a)) return; out.a = m.a.slice(0, 60); slyNote(c.room, out.a); } else { out.s = String(m.s || '').slice(0, 40); out.x = num(m.x, -3000, 3000, 0); out.z = num(m.z, -3000, 3000, 0); }
     broadcast(out, c, c.room); return;
   }
+  try { if (m.t.indexOf('ev') === 0 && evHandle(c, m)) return; } catch (e) { console.log('ev msg error', e); }
   try { if (m.t.indexOf('sv') === 0 && svHandle(c, m)) return; } catch (e) { console.log('sv msg error', e); }
   try { if (m.t.indexOf('cr') === 0 && crHandle(c, m)) return; } catch (e) { console.log('cr msg error', e); }
   try { if (m.t.indexOf('dc') === 0 && dcHandle(c, m)) return; } catch (e) { console.log('dc msg error', e); }
@@ -1315,12 +1447,14 @@ function onMessage(c, txt) {
   } else if (m.t === 'h') {                                       // attacker -> victim (damage before the victim's defence)
     const v = clients.get(m.to | 0); if (!v || !v.joined || v === c || v.room !== c.room) return;   // PK works in every map room (the client checks safe zones / PK mode)
     if (!rate(c.hits, HITS_PER_SEC)) return;
+    if (c.room === SW_ROOM) { if (!c.sc || !v.sc || c.sc === v.sc) return; }   // School War: no friendly fire
     if (c.room === GW_ROOM) { const ga = gwGuildOf(c), gb = gwGuildOf(v); if (!ga || !gb || ga.id === gb.id) return; }   // Guild War: no friendly fire, guild members only
     send(v, { t: 'h', from: c.id, n: c.name, d: Math.round(num(m.d, 1, MAX_HIT, 1)), c: m.c ? 1 : 0 });
   } else if (m.t === 'k') {                                       // victim reports its own death
     if (c.deadAt && Date.now() - c.deadAt < 3000) return; c.deadAt = Date.now(); c.deaths++;
     const k = clients.get(m.by | 0); if (k && k !== c && k.joined) k.kills++;
     try { svKill(c, k); } catch (e) {}
+    try { swKill(c, k); } catch (e) {}
     broadcast({ t: 'k', killer: k ? k.id : 0, kn: k ? k.name : '', victim: c.id, vn: c.name, top: top(c.room) }, undefined, c.room);
   }
 }
