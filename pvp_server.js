@@ -154,24 +154,21 @@ function phNow() { return new Date(Date.now() + 8 * 3600000); }
 function monthKey() { const d = phNow(); return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1; }
 function isFirstDay() { return phNow().getUTCDate() === 1; }
 function treasuryAdd(g, n) { g.tr = Math.max(0, Math.floor(Number(g.tr) || 0) + Math.floor(n)); saveGuilds(); }
-function treasuryState(g, uid) {
-  const mk = monthKey(), first = isFirstDay(), mm = g.members.get(uid), tr = Math.floor(Number(g.tr) || 0), n = g.members.size;
-  const snap = g.pm === mk, share = snap ? Math.floor((Number(g.pool) || 0) / Math.max(1, g.pn | 0)) : Math.floor(tr / Math.max(1, n));
-  const claimed = !!(mm && mm.cm === mk), full = snap && (g.pcn | 0) >= (g.pn | 0);
-  return { t: 'gtv', tr: tr, n: n, share: share, first: first, claimed: claimed, can: !claimed && !full && share > 0 };
+function treasuryState(g, uid) {          // Treasurer Demon Suan: only the guild LEADER can withdraw; the gold is split equally and lands in every member's Personal Locker
+  const tr = Math.floor(Number(g.tr) || 0), n = Math.max(1, g.members.size);
+  return { t: 'gtv', tr: tr, n: n, share: Math.floor(tr / n), lead: g.leader === uid };
 }
-function treasuryClaim(c, g) {
-  const mk = monthKey(), mm = g.members.get(c.uid); if (!mm) return;
-  if (mm.cm === mk) { send(c, { t: 'gtc', ok: 0, msg: 'You already claimed this month.' }); return; }
-  if (g.pm !== mk) {                                          // first claim of the month: lock the pool, return last month's unclaimed gold to the treasury
-    const left = Math.max(0, Math.floor(Number(g.pool) || 0) - Math.floor(Number(g.pcl) || 0)), tr = Math.floor(Number(g.tr) || 0) + left;
-    if (Math.floor(tr / Math.max(1, g.members.size)) <= 0) { g.tr = tr; g.pool = 0; g.pcl = 0; saveGuilds(); send(c, { t: 'gtc', ok: 0, msg: 'The treasury is empty.' }); return; }
-    g.pool = tr; g.tr = 0; g.pn = g.members.size; g.pcl = 0; g.pcn = 0; g.pm = mk;
-  }
-  if ((g.pcn | 0) >= (g.pn | 0)) { send(c, { t: 'gtc', ok: 0, msg: 'This month\'s treasury was already shared by the members present at the time.' }); return; }
-  const share = Math.floor(g.pool / Math.max(1, g.pn | 0));
-  mm.cm = mk; g.pcl = Math.floor(Number(g.pcl) || 0) + share; g.pcn = (g.pcn | 0) + 1; saveGuilds();
-  send(c, { t: 'gtc', ok: 1, gold: share }); send(c, treasuryState(g, c.uid));
+function treasuryClaim(c, g) {            // leader withdraws everything: each member's share waits in the member record until he opens the game (glc)
+  if (g.leader !== c.uid) { send(c, { t: 'gtc', ok: 0, msg: 'Only the guild leader can withdraw the treasury.' }); return; }
+  const tr = Math.floor(Number(g.tr) || 0), n = Math.max(1, g.members.size), share = Math.floor(tr / n);
+  if (share <= 0) { send(c, { t: 'gtc', ok: 0, msg: 'The treasury is empty.' }); return; }
+  g.members.forEach(function (mm) { mm.lg = Math.floor(Number(mm.lg) || 0) + share; }); g.tr = tr - share * n; saveGuilds();
+  guildOnline(g).forEach(function (x) { send(x, { t: 'gtl' }); say(x, '💰 ' + c.name + ' withdrew the guild treasury: ' + share.toLocaleString() + ' gold for every member, sent to your Personal Locker Keeper.'); });
+  send(c, { t: 'gtc', ok: 1, gold: share * n, share: share }); send(c, treasuryState(g, c.uid));
+}
+function lockerGoldClaim(c) {              // pull the gold shared to this member into his client (zeroed first, so it can not be taken twice)
+  const gid = c.uid && userGuild.get(c.uid), g = gid && guilds.get(gid), mm = g && g.members.get(c.uid), n = mm ? Math.floor(Number(mm.lg) || 0) : 0;
+  if (n > 0) { mm.lg = 0; saveGuilds(); send(c, { t: 'glc', gold: n }); }
 }
 function guildAddXp(g, n, why) {         // guild EXP: Lv1 10,000 / Lv2 25,000 / Lv3 50,000 / Lv4 75,000 -> next level (Lv5 is the top: max 50 members)
   g.lv = g.lv || 1; g.xp = (g.xp | 0) + n; let up = 0;
@@ -193,7 +190,7 @@ function guildLeave(uid, g) {
 }
 function socialJoined(c, first) {
   const gid = c.uid && userGuild.get(c.uid), g = gid && guilds.get(gid);
-  if (g) { const mm = g.members.get(c.uid); if (mm) { mm.n = c.name; mm.l = c.lvl; } send(c, { t: 'gok', g: guildView(g) }); if (first) guildOnline(g).forEach(function (x) { if (x !== c) say(x, '🏰 ' + c.name + ' is online.'); }); }
+  if (g) { const mm = g.members.get(c.uid); if (mm) { mm.n = c.name; mm.l = c.lvl; if ((mm.lg | 0) > 0) send(c, { t: 'gtl' }); } send(c, { t: 'gok', g: guildView(g) }); if (first) guildOnline(g).forEach(function (x) { if (x !== c) say(x, '🏰 ' + c.name + ' is online.'); }); }
   else send(c, { t: 'gok', g: null });
 }
 function socialDrop(c) { if (c.party) partyLeave(c, 'offline'); }
@@ -760,6 +757,7 @@ function social(c, m) {
   }
   if (t === 'gts') { send(c, treasuryState(mine, c.uid)); return true; }
   if (t === 'gtc') { treasuryClaim(c, mine); return true; }
+  if (t === 'glc') { lockerGoldClaim(c); return true; }
   if (t === 'gqs') { const mm = mine.members.get(c.uid), day = Math.floor((Date.now() + 8 * 3600000) / 86400000); send(c, { t: 'gqr', ok: 2, left: GUILD_QDAY - (mm && mm.qd === day ? (mm.qn | 0) : 0) }); return true; }
   if (t === 'gn') { if (mine.leader === c.uid) { mine.desc = clean(m.desc, 60); if (m.ml != null) mine.ml = Math.max(1, Math.min(250, m.ml | 0 || 1)); if (m.mr != null) mine.mr = Math.max(0, Math.min(300, m.mr | 0)); saveGuilds(); guildPush(mine); } return true; }
   if (t === 'gc') { if (rate(c.chat || (c.chat = []), 3)) { const o = { t: 'gc', n: c.name, msg: clean(m.msg, 120) }; guildOnline(mine).forEach(function (x) { send(x, o); }); } return true; }
@@ -835,7 +833,7 @@ function fbVerifyTok(tok, cb) {
 }
 function audSnap(s, ts) { const inv = {}; if (s.inv && typeof s.inv === 'object') Object.keys(s.inv).slice(0, 400).forEach(function (k) { inv[k] = s.inv[k] | 0; });
   if (s.lk && typeof s.lk === 'object') Object.keys(s.lk).slice(0, 400).forEach(function (k) { inv[k] = (inv[k] | 0) + (s.lk[k] | 0); });      // items stored in the Guild Hall locker still count as the player's items
-  return { d: Math.max(0, s.diamonds | 0), g: Math.max(0, Math.round(+s.gold || 0)), c: Array.isArray(s.costumes) ? s.costumes.map(String).slice(0, 200) : [], own: Array.isArray(s.owned) ? s.owned.length : 0, inv: inv, ts: ts || 0, t: Date.now() }; }
+  return { d: Math.max(0, s.diamonds | 0), g: Math.max(0, Math.round(+s.gold || 0) + Math.round(+s.lkg || 0)), c: Array.isArray(s.costumes) ? s.costumes.map(String).slice(0, 200) : [], own: Array.isArray(s.owned) ? s.owned.length : 0, inv: inv, ts: ts || 0, t: Date.now() }; }
 function audImpossible(s) {              // things a real account can not have: level without kills, billions of gold on a young account
   const why = []; let sc = 0, k = 0; try { k = typeof s.kills === 'object' ? Object.values(s.kills || {}).reduce(function (a, b) { return a + (b | 0); }, 0) : (s.kills | 0); } catch (e) {}
   const lvl = s.lvl | 0, gold = +s.gold || 0, reb = s.reb | 0;
