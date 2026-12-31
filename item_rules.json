@@ -12,12 +12,12 @@
   "cos_wing_crystal": 2000,
   "cos_wing_ember": 2000,
   "cos_wing_jet": 2000,
-  "cos_dka_sw": 4000,
-  "cos_dka_helm": 4000,
-  "cos_dka_armor": 4000,
-  "cos_dka_gloves": 4000,
-  "cos_dka_pants": 4000,
-  "cos_dka_wings": 4000,
+  "cos_dka_sw": 3000,
+  "cos_dka_helm": 3000,
+  "cos_dka_armor": 3000,
+  "cos_dka_gloves": 3000,
+  "cos_dka_pants": 3000,
+  "cos_dka_wings": 3000,
   "cos_sw_frost": 1000,
   "cos_sw_plasma": 1000,
   "cos_sw_thorn": 1000,
@@ -43,7 +43,18 @@
   "cos_ct5_armor": 1000,
   "cos_ct5_pants": 1000,
   "cos_ct5_gloves": 1000,
-  "cos_johny_mask": 1000
+  "cos_johny_mask": 1000,
+  "cos_ed_basic_weapon_4830": 1000,
+  "cos_ed_basic_gloves_3110": 10,
+  "cos_ed_basic_armor_2005": 10,
+  "cos_ed_basic_wings_8873": 10,
+  "cos_ed_basic_pants_8910": 10,
+  "cos_ed_skull_helmet_9812": 10,
+  "cos_ed_christmas_sword_1287": 25,
+  "cos_ed_pants_002_2168": 2000,
+  "cos_ed_helmet_002_7485": 2000,
+  "cos_ed_wings_002_5200": 2000,
+  "cos_ed_first_costume_sword_1516": 15
  },
  "costumeGold": {
   "cos_sch_og_armor": 3000000,
@@ -57,7 +68,173 @@
   "cos_sch_ef_armor": 3000000,
   "cos_sch_ef_wings": 3000000,
   "cos_sch_ef_gloves": 3000000,
-  "cos_sch_ef_pants": 3000000
+  "cos_sch_ef_pants": 3000000,
+  "cos_ed_skull_helmet_9812": 500000,
+  "cos_ed_christmas_sword_1287": 500000,
+  "cos_ed_mira_weapon_9980": 100500000,
+  "cos_ed_holy_mira_armor_2225": 100500000,
+  "cos_ed_holy_mira_pants_3198": 100500000,
+  "cos_ed_holy_mira_helmet_3367": 100500000,
+  "cos_ed_holy_mira_gloves_7234": 100500000,
+  "cos_ed_holy_mira_wings_8948": 100500000,
+  "cos_ed_straw_hat_9749": 10500000,
+  "cos_ed_dark_sword_9173": 100500000,
+  "cos_ed_samurai_9689": 55500000,
+  "cos_ed_skincare_6139": 100500000,
+  "cos_ed_sword_2_5576": 100500000,
+  "cos_ed_armor_001_3381": 100500000,
+  "cos_ed_gloves_001_1879": 100500000,
+  "cos_ed_pants_001_9252": 100500000,
+  "cos_ed_sword_003_2840": 100500000,
+  "cos_ed_sword_004_5666": 100500000,
+  "cos_ed_helmet_001_2440": 100500000,
+  "cos_ed_gloves_002_9439": 100500000,
+  "cos_ed_wings_001_2612": 100500000,
+  "cos_ed_pants_002_2168": 500000,
+  "cos_ed_helmet_002_7485": 500000,
+  "cos_ed_wings_002_5200": 500000,
+  "cos_ed_starter_pants_5203": 15500000,
+  "cos_ed_starter_armor_8873": 15500000,
+  "cos_ed_starter_gloves_3467": 15500000,
+  "cos_ed_starter_sword_7936": 15500000,
+  "cos_ed_starter_helmet_2728": 15500000,
+  "cos_ed_starter_wings_9306": 15500000,
+  "cos_ed_first_costume_sword_1516": 500000,
+  "cos_ed_armor_002_4611": 10500000,
+  "cos_ed_iron_man_helmet_6637": 10500000
  },
- "costumeFrag": {}
+ "costumeFrag": {
+  "cos_ed_skull_helmet_9812": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_christmas_sword_1287": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_mira_weapon_9980": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_holy_mira_armor_2225": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_holy_mira_pants_3198": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_holy_mira_helmet_3367": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_holy_mira_gloves_7234": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_holy_mira_wings_8948": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_straw_hat_9749": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_dark_sword_9173": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_samurai_9689": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_skincare_6139": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_sword_2_5576": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_armor_001_3381": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_gloves_001_1879": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_pants_001_9252": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_sword_003_2840": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_sword_004_5666": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_helmet_001_2440": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_gloves_002_9439": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_wings_001_2612": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_pants_002_2168": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_helmet_002_7485": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_wings_002_5200": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_starter_pants_5203": [
+   "godzilla_fragment",
+   5000
+  ],
+  "cos_ed_starter_armor_8873": [
+   "godzilla_fragment",
+   5000
+  ],
+  "cos_ed_starter_gloves_3467": [
+   "godzilla_fragment",
+   5000
+  ],
+  "cos_ed_starter_sword_7936": [
+   "godzilla_fragment",
+   5000
+  ],
+  "cos_ed_starter_helmet_2728": [
+   "godzilla_fragment",
+   5000
+  ],
+  "cos_ed_starter_wings_9306": [
+   "godzilla_fragment",
+   5000
+  ],
+  "cos_ed_first_costume_sword_1516": [
+   "godzilla_fragment",
+   100
+  ],
+  "cos_ed_armor_002_4611": [
+   "white_angel_fragment",
+   100
+  ],
+  "cos_ed_iron_man_helmet_6637": [
+   "white_angel_fragment",
+   100
+  ]
+ }
 }
