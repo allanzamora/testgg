@@ -154,17 +154,18 @@ function phNow() { return new Date(Date.now() + 8 * 3600000); }
 function monthKey() { const d = phNow(); return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1; }
 function isFirstDay() { return phNow().getUTCDate() === 1; }
 function treasuryAdd(g, n) { g.tr = Math.max(0, Math.floor(Number(g.tr) || 0) + Math.floor(n)); saveGuilds(); }
+const TREAS_KICK = 0.01;                 // Guild Master kickback: 1% of the treasury goes to the guild master FIRST, the rest is split between ALL members (master included)
 function treasuryState(g, uid) {          // Treasurer Demon Suan: only the guild LEADER can withdraw; the gold is split equally and lands in every member's Personal Locker
-  const tr = Math.floor(Number(g.tr) || 0), n = Math.max(1, g.members.size);
-  return { t: 'gtv', tr: tr, n: n, share: Math.floor(tr / n), lead: g.leader === uid };
+  const tr = Math.floor(Number(g.tr) || 0), n = Math.max(1, g.members.size), kick = Math.floor(tr * TREAS_KICK);
+  return { t: 'gtv', tr: tr, n: n, kick: kick, share: Math.floor((tr - kick) / n), lead: g.leader === uid };
 }
 function treasuryClaim(c, g) {            // leader withdraws everything: each member's share waits in the member record until he opens the game (glc)
   if (g.leader !== c.uid) { send(c, { t: 'gtc', ok: 0, msg: 'Only the guild leader can withdraw the treasury.' }); return; }
-  const tr = Math.floor(Number(g.tr) || 0), n = Math.max(1, g.members.size), share = Math.floor(tr / n);
+  const tr = Math.floor(Number(g.tr) || 0), n = Math.max(1, g.members.size), kick = Math.floor(tr * TREAS_KICK), share = Math.floor((tr - kick) / n);
   if (share <= 0) { send(c, { t: 'gtc', ok: 0, msg: 'The treasury is empty.' }); return; }
-  g.members.forEach(function (mm) { mm.lg = Math.floor(Number(mm.lg) || 0) + share; }); g.tr = tr - share * n; saveGuilds();
-  guildOnline(g).forEach(function (x) { send(x, { t: 'gtl' }); say(x, '💰 ' + c.name + ' withdrew the guild treasury: ' + share.toLocaleString() + ' gold for every member, sent to your Personal Locker Keeper.'); });
-  send(c, { t: 'gtc', ok: 1, gold: share * n, share: share }); send(c, treasuryState(g, c.uid));
+  g.members.forEach(function (mm, u) { mm.lg = Math.floor(Number(mm.lg) || 0) + share + (u === g.leader ? kick : 0); }); g.tr = tr - share * n - kick; saveGuilds();
+  guildOnline(g).forEach(function (x) { send(x, { t: 'gtl' }); say(x, '💰 ' + c.name + ' withdrew the guild treasury: ' + share.toLocaleString() + ' gold for every member' + (kick ? ' (the Guild Master also got a ' + kick.toLocaleString() + ' gold kickback)' : '') + ', sent to your Personal Locker Keeper.'); });
+  send(c, { t: 'gtc', ok: 1, gold: share * n + kick, share: share, kick: kick }); send(c, treasuryState(g, c.uid));
 }
 function lockerGoldClaim(c) {              // pull the gold shared to this member into his client (zeroed first, so it can not be taken twice)
   const gid = c.uid && userGuild.get(c.uid), g = gid && guilds.get(gid), mm = g && g.members.get(c.uid), n = mm ? Math.floor(Number(mm.lg) || 0) : 0;
@@ -177,8 +178,31 @@ function guildAddXp(g, n, why) {         // guild EXP: Lv1 10,000 / Lv2 25,000 /
   saveGuilds(); guildPush(g);
   if (up) guildOnline(g).forEach(function (x) { say(x, '🏰 Your guild reached Level ' + g.lv + '! Max members: ' + guildMax(g) + '.'); });
 }
+/* GUILD PET (Croczilla look): bought once by the guild master for 20,000,000 gold, grows from Lv 1 to 50 when guild mates feed it equipment.
+   EXP to go from level L to L+1 = 10,000 + 5,000 x (L-1)  (Lv1->2 10k, Lv2->3 15k ...). Gear from the NPC merchant feeds 1 EXP, any other gear feeds 3 EXP. The pet fights for every member in Guild Defence and Guild War (the phone does the fighting). */
+const GPET_MAX = 50, GPET_PRICE = 20000000;
+function gpNeed(L) { return L >= GPET_MAX ? 0 : 10000 + 5000 * (Math.max(1, L) - 1); }
+function gpBuy(c, g) {
+  if (g.leader !== c.uid) return send(c, { t: 'gpb', ok: 0, msg: 'Only the guild master can buy the Guild Pet.' });
+  if (g.pet) return send(c, { t: 'gpb', ok: 0, msg: 'Your guild already has a Guild Pet.' });
+  g.pet = { lv: 1, xp: 0, by: c.name, t: Date.now() }; saveGuilds(); guildPush(g);
+  console.log('[gpet] ' + g.name + ' bought the guild pet'); send(c, { t: 'gpb', ok: 1, price: GPET_PRICE });
+  guildOnline(g).forEach(function (x) { say(x, '🐊 ' + c.name + ' bought the Guild Pet for the guild! Feed it equipment in the Guild Hall.'); });
+}
+function gpFeed(c, g, m) {
+  const no = function (msg) { send(c, { t: 'gpf', ok: 0, msg: msg }); }, now = Date.now(); if (!g.pet) return no('Your guild has no Guild Pet yet.');
+  if (now - (c.gpfT || 0) < 700) return no('Please wait a moment.'); c.gpfT = now;
+  const a = Math.max(0, Math.min(300, m.a | 0)), b = Math.max(0, Math.min(300, m.b | 0)), gain = a + 3 * b; if (!gain) return no('Nothing to feed.');
+  if (g.pet.lv >= GPET_MAX) return no('The Guild Pet is already at the maximum level (' + GPET_MAX + ').');
+  g.pet.xp = (g.pet.xp | 0) + gain; let up = 0;
+  while (g.pet.lv < GPET_MAX && g.pet.xp >= gpNeed(g.pet.lv)) { g.pet.xp -= gpNeed(g.pet.lv); g.pet.lv++; up++; }
+  if (g.pet.lv >= GPET_MAX) g.pet.xp = 0;
+  const mm = g.members.get(c.uid); if (mm) mm.pf = (mm.pf | 0) + gain;
+  saveGuilds(); guildPush(g); send(c, { t: 'gpf', ok: 1, gain: gain, lv: g.pet.lv, up: up });
+  if (up) guildOnline(g).forEach(function (x) { say(x, '🐊 The Guild Pet reached Level ' + g.pet.lv + '! (fed by ' + c.name + ')'); });
+}
 function guildView(g) {
-  return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, lv: g.lv || 1, xp: g.xp | 0, need: GUILD_NEED[(g.lv || 1) - 1], tr: Math.floor(Number(g.tr) || 0), max: guildMax(g), ml: g.ml || 1, mr: g.mr | 0, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
+  return { id: g.id, name: g.name, desc: g.desc, leader: g.leader, lv: g.lv || 1, xp: g.xp | 0, need: GUILD_NEED[(g.lv || 1) - 1], tr: Math.floor(Number(g.tr) || 0), max: guildMax(g), ml: g.ml || 1, mr: g.mr | 0, pet: g.pet ? { lv: g.pet.lv | 0, xp: g.pet.xp | 0, need: gpNeed(g.pet.lv | 0) } : null, members: Array.from(g.members.entries()).map(function (e) { let on = false; clients.forEach(function (c) { if (c.uid === e[0] && c.open && c.joined) on = true; }); return { u: e[0], n: e[1].n, l: e[1].l, on: on, r: e[0] === g.leader ? 'leader' : 'member' }; }) };
 }
 function guildOnline(g) { const out = []; clients.forEach(function (c) { if (c.uid && g.members.has(c.uid) && c.open && c.joined) out.push(c); }); return out; }
 function guildPush(g) { const v = guildView(g); guildOnline(g).forEach(function (c) { send(c, { t: 'gok', g: v }); }); }
@@ -759,6 +783,8 @@ function social(c, m) {
     if ((mm.qn | 0) >= GUILD_QDAY) { send(c, { t: 'gqr', ok: 0, left: 0, msg: 'Daily Guild Quest limit reached (' + GUILD_QDAY + ' per day).' }); return true; }
     const qx = GUILD_QXP[m.k] || GUILD_QXP.C; if (qi >= 0) mm.qs.push(qi); mm.qn = (mm.qn | 0) + 1; send(c, { t: 'gqr', ok: 1, left: GUILD_QDAY - mm.qn, xp: qx }); guildAddXp(mine, qx, 'quest'); treasuryAdd(mine, Math.floor((GQ_GOLD[m.k] || GQ_GOLD.C) * 0.5)); return true;
   }
+  if (t === 'gpb') { gpBuy(c, mine); return true; }
+  if (t === 'gpf') { gpFeed(c, mine, m); return true; }
   if (t === 'gts') { send(c, treasuryState(mine, c.uid)); return true; }
   if (t === 'gtc') { treasuryClaim(c, mine); return true; }
   if (t === 'glc') { lockerGoldClaim(c); return true; }
@@ -797,7 +823,10 @@ function adMailTo(uid, ti, m) {       // mailbox notice: sent now if the player 
 }
 function adAnnSend(c) { const a = ad.ann && ad.ann.hist && ad.ann.hist[0]; if (a && a.keep && Date.now() - a.at < a.keep * 3600000) send(c, { t: 'ch', c: 'ann', n: '', msg: a.msg, quiet: 1 }); }
 function adSendRv(c) { try { adSendAdj(c); } catch (e) {} try { adAnnSend(c); } catch (e) {} try { adSendMail(c); } catch (e) {} const l = c.uid && ad.rv[c.uid]; if (l) l.forEach(function (r) { send(c, { t: 'rv', k: r.k, it: r.it, n: r.n }); }); }
-let adNames = {}; try { adNames = JSON.parse(fs.readFileSync(path.join(__dirname, 'item_names.json'), 'utf8')); } catch (e) {}
+let adNames = {};
+/* item_rules.json / item_names.json: the copy in the data folder (uploaded from the Item Editor with "Upload to server") wins when it is newer than the file shipped next to pvp_server.js */
+function adLoadJson(name, dflt) { let o = dflt, best = -1; [path.join(__dirname, name), path.join(process.env.DATA_DIR || __dirname, name)].forEach(function (f) { try { const t = fs.statSync(f).mtimeMs; if (t >= best) { o = JSON.parse(fs.readFileSync(f, 'utf8')); best = t; } } catch (e) {} }); return o; }
+adNames = adLoadJson('item_names.json', {});
 /* ---- RECORD OF TRADES (rec_trans.html): the server watches the relayed trade messages; when BOTH sides send their final confirm (k:2) it logs what each side offered ---- */
 function rcItems(l) { return (Array.isArray(l) ? l : []).slice(0, 30).map(function (w) { if (!w) return ''; if (w.k === 'g') { const d = w.d || {}; return adNm(d.b) + ' (gear' + (d.lv ? ' +' + (d.lv | 0) : '') + ')'; } return adNm(w.id) + ' x' + (w.n | 0); }).filter(Boolean); }
 function rcLog(rec) { rec.t = Date.now(); fbReq('POST', rec, function (err) { if (err) console.log('[rectrans] log failed: ' + err.message); }, '/rectrans.json'); }
@@ -826,7 +855,7 @@ function rcTrade(c, o, t, p) {
 const FB_API_KEY = process.env.FIREBASE_API_KEY || '', FB_AUTH_URL = process.env.FB_AUTH_URL || 'https://identitytoolkit.googleapis.com';
 const AUD_EVERY = 5 * 60 * 1000, AUD_CLIENT_CAP = 3000, AUD_SLACK = 30;
 let MOBS = {}; try { MOBS = JSON.parse(fs.readFileSync(path.join(__dirname, 'mob_stats.json'), 'utf8')); } catch (e) {}     // base HP / Atk / Def of every mob + boss (made by the game build)
-let adRules = { costumePrice: {} }; try { adRules = JSON.parse(fs.readFileSync(path.join(__dirname, 'item_rules.json'), 'utf8')); } catch (e) {}
+let adRules = adLoadJson('item_rules.json', { costumePrice: {} });
 function fbVerifyTok(tok, cb) {
   let u; try { u = new URL(FB_AUTH_URL + '/v1/accounts:lookup?key=' + encodeURIComponent(FB_API_KEY)); } catch (e) { return cb(e); }
   const mod = u.protocol === 'http:' ? http : require('https'), data = JSON.stringify({ idToken: String(tok).slice(0, 4000) });
@@ -880,7 +909,7 @@ function rdmKey(raw) { return String(raw || '').trim().toLowerCase().replace(/[^
 function rdmHandle(c, m) {
   const u = c.vuid, no = function (msg) { send(c, { t: 'rdm', ok: 0, msg: msg }); }, now = Date.now();
   if (!u) return no('Log in to your account to redeem codes (they are checked online).');
-  if (c.rdmBusy || now - (c.rdmT | 0) < 1500) return no('Please wait a moment.'); c.rdmT = now;
+  if (c.rdmBusy || now - (c.rdmT || 0) < 1500) return no('Please wait a moment.'); c.rdmT = now;
   const key = rdmKey(m.code); if (!key) return no('Enter a code first.');
   ad.rdm[u] = ad.rdm[u] || {}; if (ad.rdm[u][key]) return no('You already redeemed this code.');
   c.rdmFail = (c.rdmFail || []).filter(function (x) { return now - x < 600000; }); if (c.rdmFail.length >= 10) return no('Too many wrong codes. Try again in a few minutes.');
@@ -925,7 +954,7 @@ function bxKnownGrants(u, id) {
 }
 function bxoHandle(c, m) {
   const u = c.vuid, no = function (msg) { send(c, { t: 'bxo', ok: 0, msg: msg }); }, now = Date.now();
-  if (!u) return no('Log in to your account to open boxes.'); if (c.bxBusy || now - (c.bxT | 0) < 800) return no('Please wait a moment.'); c.bxT = now;
+  if (!u) return no('Log in to your account to open boxes.'); if (c.bxBusy || now - (c.bxT || 0) < 800) return no('Please wait a moment.'); c.bxT = now;
   const id = String(m.b || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40); if (!id) return no('Unknown box.');
   const go = function (def) {
     if (!def) return no('The contents of this box have not loaded yet.');
@@ -1217,7 +1246,28 @@ function mailStart(subject, text, base, test) {
   if (test) return go([test]);
   mailList(function (e, list) { if (e) { job.state = 'failed: ' + e.message; return; } go(list); });
 }
+function adRulesUpload(req, res) {      // POST /admin/rules?key=ADMIN_KEY  body = JSON text { rules:{costumePrice,costumeGold,costumeFrag}, names:{id:name} }  (sent by the Item Editor "Upload to server"; text/plain so the browser needs no preflight)
+  const H = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }, done = function (code, o) { res.writeHead(code, H); res.end(JSON.stringify(o)); };
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' }); return res.end(); }
+  const q = new URL(req.url, 'http://x').searchParams; if (!ADMIN_KEY) return done(404, { ok: 0, msg: 'Admin is disabled (set ADMIN_KEY on the server).' });
+  if (q.get('key') !== ADMIN_KEY) return done(403, { ok: 0, msg: 'Wrong admin key.' });
+  if (req.method !== 'POST') return done(200, { ok: 1, costumes: Object.keys(adRules.costumePrice || {}).length, gold: Object.keys(adRules.costumeGold || {}).length, names: Object.keys(adNames).length });
+  let b = '', big = false; req.on('data', function (d) { b += d; if (b.length > 3e6) { big = true; req.destroy(); } });
+  req.on('end', function () {
+    if (big) return; let o; try { o = JSON.parse(b); } catch (e) { return done(400, { ok: 0, msg: 'Bad data.' }); }
+    const r = o && o.rules; if (!r || typeof r.costumePrice !== 'object' || !Object.keys(r.costumePrice).length) return done(400, { ok: 0, msg: 'No costume prices in the upload (refused so the old table is kept).' });
+    const num = function (x) { const out = {}; Object.keys(x || {}).slice(0, 5000).forEach(function (k) { if (/^[A-Za-z0-9_\-]{1,60}$/.test(k) && isFinite(+x[k]) && +x[k] >= 0) out[k] = Math.round(+x[k]); }); return out; };
+    const rules = { costumePrice: num(r.costumePrice), costumeGold: num(r.costumeGold), costumeFrag: {} };
+    Object.keys(r.costumeFrag || {}).slice(0, 2000).forEach(function (k) { const v = r.costumeFrag[k]; if (/^[A-Za-z0-9_\-]{1,60}$/.test(k) && Array.isArray(v)) rules.costumeFrag[k] = [String(v[0]).slice(0, 40), v[1] | 0]; });
+    const names = Object.assign({}, adNames); let nn = 0;
+    Object.keys(o.names || {}).slice(0, 8000).forEach(function (k) { if (!/^[A-Za-z0-9_\-~]{1,60}$/.test(k)) return; const nm = String(o.names[k] || '').slice(0, 60); if (!nm) return; const tag = /\s\[[A-Za-z]+\]$/.exec(names[k] || ''); names[k] = nm + (tag && !/\s\[[A-Za-z]+\]$/.test(nm) ? tag[0] : ''); nn++; });
+    try { const dd = process.env.DATA_DIR || __dirname; fs.writeFileSync(path.join(dd, 'item_rules.json'), JSON.stringify(rules)); fs.writeFileSync(path.join(dd, 'item_names.json'), JSON.stringify(names)); } catch (e) { return done(500, { ok: 0, msg: 'Could not save on the server: ' + e.message }); }
+    adRules = rules; adNames = names; console.log('[rules] uploaded: ' + Object.keys(rules.costumePrice).length + ' diamond costumes, ' + Object.keys(rules.costumeGold).length + ' gold costumes, ' + nn + ' names');
+    done(200, { ok: 1, costumes: Object.keys(rules.costumePrice).length, gold: Object.keys(rules.costumeGold).length, names: nn });
+  });
+}
 function adHttp(req, res) {
+  if (new URL(req.url, 'http://x').pathname.replace(/\/+$/, '') === '/admin/rules') return adRulesUpload(req, res);
   const u = new URL(req.url, 'http://x'), q = u.searchParams, T = { 'Content-Type': 'text/html; charset=utf-8' };
   if (!ADMIN_KEY) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Admin is disabled. Set the ADMIN_KEY environment variable on the server.'); return; }
   if (q.get('key') !== ADMIN_KEY) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('Wrong key.'); return; }
